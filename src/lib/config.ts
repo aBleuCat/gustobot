@@ -129,6 +129,9 @@ export const config = {
 	// For catching
 	CATCH_DURATION_MS: 4 * MINUTE_MS,
 
+	// For john kim ritual
+	RITUAL_SUCCESS_PROBABILITY: 1 / 3,
+
 	// Changeable with /hacks lists
 	lists: {
 		// Triggers for message-handler.ts
@@ -249,4 +252,6 @@ export const descriptions: Record<keyof typeof config, string> = {
 	QUESTS_PER_PAGE: "The number of quests to be displayed per page",
 	CATCH_DURATION_MS:
 		"How long should a horse be available to be caught",
+	RITUAL_SUCCESS_PROBABILITY:
+		"The probability for a John Kim ritual to succeed",
 };

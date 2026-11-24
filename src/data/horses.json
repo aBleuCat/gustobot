@@ -5,7 +5,8 @@
 		"rarity": 4000,
 		"speed": 110,
 		"link": "https://i.imgur.com/wE9RoNz.png",
-		"comp": false
+		"comp": false,
+		"spawn": false
 	},
 	"pegasus": {
 		"name": "Pegasus",
@@ -202,6 +203,13 @@
 		"rarity": 150,
 		"speed": 140,
 		"link": "https://i.imgur.com/NgnYjph.png"
+	},
+	"mints_freakiness": {
+		"name": "Horse of Mints and Freakiness",
+		"value": 150,
+		"rarity": 150,
+		"speed": 140,
+		"link": "https://i.imgur.com/6ldlyhS.png"
 	},
 	"ranch_dressing": {
 		"name": "Horse of Ranch and Dressing",
