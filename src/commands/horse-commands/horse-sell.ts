@@ -11,7 +11,6 @@ import devLog from "../../lib/helpers/dev-log.js";
 import { horseName } from "../../lib/helpers/horse-funcs.js";
 import { handleCommandError } from "../../lib/helpers/error-handlers.js";
 
-const SELL_PRICE = config.COMMON_SELL_PRICE;
 const HORSE_VALUES = castAsHorseData(rawHorseValues);
 
 // Returns [{slug, value, count}] sorted by value; does not expand by count to avoid OOM
@@ -38,7 +37,10 @@ function coinValueForSlug(slug: string) {
 	if (!horseValue)
 		{throw new Error(`Slug ${slug} is not in HORSE_VALUES`);}
 
-	return Math.max(1, Math.floor((horseValue * SELL_PRICE) / 25));
+	return Math.max(
+		1,
+		Math.floor((horseValue * config.COMMON_SELL_PRICE) / 25),
+	);
 }
 
 export const data = new SlashCommandSubcommandBuilder()

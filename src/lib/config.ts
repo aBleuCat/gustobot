@@ -172,7 +172,8 @@ export const descriptions: Record<keyof typeof config, string> = {
 	FRENZY_CHANCE: "Probability that gambling frenzy triggers (0-1)",
 	CONFISCATE_CHANCE:
 		"Probability of police confiscating horse when no coins (0-1)",
-	LOSS_THRESHOLD: `Gambling roll below which horse is lost (negative number, preferably). Every gamble, a number between ${config.MIN_ROLL} and ${config.MAX_ROLL} is rolled`,
+	LOSS_THRESHOLD:
+		"Gambling roll below which horse is lost (negative number, preferably). Every gamble rolls between the configured MIN_ROLL and MAX_ROLL",
 	PROGRESSIVE_COIN_GAMBLE_TAX:
 		"Cost per horse = Math.max(1, ceil(coins / 50 * this))",
 	MAX_ROLL: "Maximum possible roll for gambling (inclusive)",

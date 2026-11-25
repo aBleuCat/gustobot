@@ -1,8 +1,12 @@
 import type { Client, GuildMember } from "discord.js";
 import { Timeout } from "../models.js";
 import { config } from "../config.js";
+import {
+	setDynamicInterval,
+	type DynamicInterval,
+} from "../helpers/dynamic-interval.js";
 
-let roleReverterInterval: NodeJS.Timeout | undefined;
+let roleReverterInterval: DynamicInterval | undefined;
 
 async function updateMemberRoles(member: GuildMember, doc: any) {
 	const promises = [];
@@ -29,8 +33,8 @@ async function updateMemberRoles(member: GuildMember, doc: any) {
 export function startRoleReverter(client: Client) {
 	if (roleReverterInterval) return;
 
-	roleReverterInterval = setInterval(() => {
-		(async () => {
+	roleReverterInterval = setDynamicInterval(
+		async () => {
 			const expired = await Timeout.find({
 				revertAt: { $lte: Date.now() },
 			}).lean();
@@ -79,12 +83,13 @@ export function startRoleReverter(client: Client) {
 			});
 
 			await Promise.all(deletionPromises);
-		})();
-	}, config.ROLE_REVERTER_INTERVAL);
+		},
+		() => config.ROLE_REVERTER_INTERVAL,
+	);
 }
 
 export function stopRoleReverter() {
 	if (!roleReverterInterval) return;
-	clearInterval(roleReverterInterval);
+	roleReverterInterval.stop();
 	roleReverterInterval = undefined;
 }

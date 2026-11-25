@@ -6,14 +6,14 @@ import { randItem } from "../../lib/helpers/random-helpers.js";
 import { recordUserStatsAndNotify } from "../../lib/helpers/user-stats.js";
 import type { ReadyRaceChallenge } from "./horse-race-challenge.js";
 
-const {
-	RACE_RANDOM_JITTER,
-	RACE_TRACK_LENGTH,
-	MAX_RACE_DURATION,
-	RACE_MORALE_FACTOR,
-} = config;
-
 const RACE_TRACK_VISUAL_LENGTH = 10;
+type RaceSettings = Pick<
+	typeof config,
+	| "RACE_RANDOM_JITTER"
+	| "RACE_TRACK_LENGTH"
+	| "MAX_RACE_DURATION"
+	| "RACE_MORALE_FACTOR"
+>;
 
 type RacingHorse = {
 	position: number;
@@ -29,6 +29,7 @@ const specialHorseIcons: Record<string, string> = {
 function createTrackDisplay(
 	users: RacingHorse[],
 	commentary: string,
+	trackLength: number,
 ): EmbedBuilder {
 	const tracks = Array.from({ length: users.length }, () => [
 		"🚦",
@@ -40,12 +41,11 @@ function createTrackDisplay(
 	]);
 	for (const [index, user] of users.entries()) {
 		const position =
-			user.position >= RACE_TRACK_LENGTH
+			user.position >= trackLength
 				? RACE_TRACK_VISUAL_LENGTH
 				: Math.floor(
 						user.position /
-							(RACE_TRACK_LENGTH /
-								RACE_TRACK_VISUAL_LENGTH),
+							(trackLength / RACE_TRACK_VISUAL_LENGTH),
 					);
 		if (!tracks[index]) {
 			continue;
@@ -165,7 +165,10 @@ function getCommentary(raceTimeline: RacingHorse[][]) {
 	return commentaryArray;
 }
 
-function computeRace(horses: ReadyRaceChallenge): RacingHorse[][] {
+function computeRace(
+	horses: ReadyRaceChallenge,
+	settings: RaceSettings,
+): RacingHorse[][] {
 	let isExistsWinner = false;
 	const computedRace: RacingHorse[][] = [
 		horses.participants.map(({ id, horse }): RacingHorse => ({
@@ -177,12 +180,12 @@ function computeRace(horses: ReadyRaceChallenge): RacingHorse[][] {
 	const morale = Object.fromEntries(
 		horses.participants.map((p) => [
 			p.id,
-			Math.ceil(Math.random() * RACE_MORALE_FACTOR),
+			Math.ceil(Math.random() * settings.RACE_MORALE_FACTOR),
 		]),
 	);
 	while (
 		!isExistsWinner &&
-		computedRace.length <= MAX_RACE_DURATION
+		computedRace.length <= settings.MAX_RACE_DURATION
 	) {
 		const lastTick = computedRace.at(-1);
 		if (!lastTick) {
@@ -194,7 +197,9 @@ function computeRace(horses: ReadyRaceChallenge): RacingHorse[][] {
 			const positionDelta =
 				horse.speed +
 				Math.round(
-					(Math.random() - 0.5) * 2 * RACE_RANDOM_JITTER,
+					(Math.random() - 0.5) *
+						2 *
+						settings.RACE_RANDOM_JITTER,
 				) +
 				(morale[userId] ?? 0);
 			const newPosition =
@@ -211,7 +216,8 @@ function computeRace(horses: ReadyRaceChallenge): RacingHorse[][] {
 		computedRace.push(newTick);
 		if (
 			newTick.some(
-				(horse) => horse.position >= RACE_TRACK_LENGTH,
+				(horse) =>
+					horse.position >= settings.RACE_TRACK_LENGTH,
 			)
 		) {
 			isExistsWinner = true;
@@ -275,7 +281,13 @@ export async function executeRace(
 	horses: ReadyRaceChallenge,
 	message: Message,
 ) {
-	const race = computeRace(horses);
+	const settings: RaceSettings = {
+		RACE_RANDOM_JITTER: config.RACE_RANDOM_JITTER,
+		RACE_TRACK_LENGTH: config.RACE_TRACK_LENGTH,
+		MAX_RACE_DURATION: config.MAX_RACE_DURATION,
+		RACE_MORALE_FACTOR: config.RACE_MORALE_FACTOR,
+	};
+	const race = computeRace(horses, settings);
 	const commentary = getCommentary(race);
 	const final = race
 		.at(-1)
@@ -288,6 +300,7 @@ export async function executeRace(
 				createTrackDisplay(
 					tick,
 					commentary[i] ?? "exciting race, innit?",
+					settings.RACE_TRACK_LENGTH,
 				),
 			],
 		});
@@ -296,7 +309,9 @@ export async function executeRace(
 	}
 
 	const hasRaceCompleted = Boolean(
-		final?.some((horse) => horse.position >= RACE_TRACK_LENGTH),
+		final?.some(
+			(horse) => horse.position >= settings.RACE_TRACK_LENGTH,
+		),
 	);
 	if (final) {
 		await Promise.all(
@@ -314,7 +329,7 @@ export async function executeRace(
 
 	if (final && hasRaceCompleted) {
 		const winnerId = final.find(
-			(horse) => horse.position >= RACE_TRACK_LENGTH,
+			(horse) => horse.position >= settings.RACE_TRACK_LENGTH,
 		)?.userId;
 		if (!winnerId) {
 			throw new Error(

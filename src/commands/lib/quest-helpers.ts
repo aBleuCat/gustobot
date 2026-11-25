@@ -26,7 +26,6 @@ import { horseName } from "../../lib/helpers/horse-funcs.js";
 
 type QuestStatus = "claimed" | "completed" | "uncompleted";
 
-const { QUESTS_PER_PAGE } = config;
 const colorToStatus = {
 	claimed: 0xa6_e3_a1,
 	completed: 0xfa_b3_87,
@@ -483,7 +482,7 @@ export async function buildQuestPagesFromDocument(
 
 	const groupedQuests = groupIntoChunks(
 		timeframeQuests,
-		QUESTS_PER_PAGE,
+		config.QUESTS_PER_PAGE,
 	).map((chunk) => Object.groupBy(chunk, (quest) => quest.status));
 
 	return groupedQuests;

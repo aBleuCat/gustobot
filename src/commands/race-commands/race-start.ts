@@ -11,8 +11,6 @@ import { config } from "../../lib/config.js";
 import { raceMaster } from "../lib/horse-race-challenge.js";
 import { executeRace } from "../lib/horse-race-run.js";
 
-const { RACE_CHALLENGE_DURATION } = config;
-
 export const data = new SlashCommandSubcommandBuilder()
 	.setName("start")
 	.setDescription("Challenge someone to a race")
@@ -110,7 +108,7 @@ export async function execute(
 	const collector = message.createMessageComponentCollector({
 		filter: (buttonInteraction) =>
 			buttonInteraction.customId === "race_accept",
-		time: RACE_CHALLENGE_DURATION,
+		time: config.RACE_CHALLENGE_DURATION,
 	});
 
 	collector.on(

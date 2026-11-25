@@ -36,10 +36,6 @@ type SendableChannel = Exclude<
 	PartialGroupDMChannel
 >;
 
-// Constants
-const CHANNEL_LIMIT_MS = config.CHANNEL_MSG_LIMIT_MS;
-const GLOBAL_LIMIT_MS = config.GLOBAL_MSG_LIMIT_MS;
-
 // Tracking state
 let lastGlobalSend = 0;
 const channelQueues = new Map<string, ChannelState>();
@@ -128,8 +124,8 @@ async function queueMessage({
 // returning the number of ms to sleep (0 if already ready).
 function msUntilReady(state: ChannelState): number {
 	const now = Date.now();
-	const globalWait = GLOBAL_LIMIT_MS - (now - lastGlobalSend);
-	const channelWait = CHANNEL_LIMIT_MS - (now - state.lastSend);
+	const globalWait = config.GLOBAL_MSG_LIMIT_MS - (now - lastGlobalSend);
+	const channelWait = config.CHANNEL_MSG_LIMIT_MS - (now - state.lastSend);
 	return Math.max(0, globalWait, channelWait);
 }
 
@@ -145,7 +141,7 @@ async function processChannelQueue(channelId: string): Promise<void> {
 			// Clean up idle channel state to prevent memory leaks
 			if (channelQueues.size > 100) {
 				const staleThreshold =
-					Date.now() - (CHANNEL_LIMIT_MS * 2);
+					Date.now() - (config.CHANNEL_MSG_LIMIT_MS * 2);
 				for (const [id, s] of channelQueues) {
 					if (
 						!s.isProcessing &&

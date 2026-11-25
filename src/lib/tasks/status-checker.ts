@@ -1,14 +1,15 @@
 import mongoose from "mongoose";
 import { config, immutConfig } from "../config.js";
 import devLog from "../helpers/dev-log.js";
+import { setDynamicInterval } from "../helpers/dynamic-interval.js";
 
 const { SECOND_MS } = immutConfig;
 
 function startStatusChecker() {
 	console.log("[StatusChecker] Heartbeat task initialized.");
 
-	setInterval(() => {
-		(async () => {
+	setDynamicInterval(
+		async () => {
 			const now = new Date();
 			const nextCheck = new Date(
 				now.getTime() + config.STATUS_CHECKER_INTERVAL,
@@ -38,8 +39,9 @@ function startStatusChecker() {
 
 			// Forward to devLog
 			await devLog(statusMessage, "status");
-		})();
-	}, config.STATUS_CHECKER_INTERVAL);
+		},
+		() => config.STATUS_CHECKER_INTERVAL,
+	);
 }
 
 export { startStatusChecker };

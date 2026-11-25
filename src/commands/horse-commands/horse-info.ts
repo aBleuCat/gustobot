@@ -16,8 +16,6 @@ const HORSE_ENTRIES = Object.entries(HORSE_VALUES);
 const EMBED_FIELD_LIMIT = 1024;
 // Room kept for the "...and N more" line when the outcome list is truncated
 const OVERFLOW_LINE_RESERVE = 40;
-const ROLL_COUNT = config.MAX_ROLL - config.MIN_ROLL + 1;
-
 const GAMBLE_POOL = HORSE_ENTRIES.filter(
 	// eslint-disable-next-line unicorn/no-non-function-verb-prefix
 	([, { comp, getByGamble }]) =>
@@ -78,9 +76,10 @@ function closestGambleHorses(
  for the average return but is reported separately from the tiers.
  */
 function computeGambleOdds(startValue: number): GambleOdds {
+	const rollCount = config.MAX_ROLL - config.MIN_ROLL + 1;
 	const lossThreshold =
 		config.LOSS_THRESHOLD - Math.max(0, (startValue - 100) / 10);
-	const rollChance = 1 / ROLL_COUNT;
+	const rollChance = 1 / rollCount;
 	const tierChances = new Map<number, number>();
 	let lossChance = 0;
 	let averageReturn = 0;

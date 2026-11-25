@@ -4,8 +4,6 @@ import type { ITrainedHorsesProps } from "../../lib/models.js";
 import { fetchWithTimeout } from "../../lib/helpers/timeout-helpers.js";
 import { horseName } from "../../lib/helpers/horse-funcs.js";
 
-const { RACE_WAITING_DURATION } = config;
-
 type Color = "red" | "blue" | "green" | "yellow" | "purple";
 
 type RaceParticipant = {
@@ -69,7 +67,7 @@ export class UnreadyRaceChallenge {
 
 		this.promise = fetchWithTimeout(
 			successPromise,
-			RACE_WAITING_DURATION,
+			config.RACE_WAITING_DURATION,
 		);
 
 		void this.promise.then((result) => {

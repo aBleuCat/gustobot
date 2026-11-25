@@ -25,9 +25,6 @@ const ADMIN_IDS = immutConfig.ADMINS;
 const STREAK_HORSE = "gamble_streak";
 const STREAK_REQUIRED = 10;
 const safeLength = 1800;
-const minRoll = config.MIN_ROLL;
-const maxRoll = config.MAX_ROLL;
-const rollFactor = maxRoll - minRoll + 1;
 const MIN_GAMBLE_COIN_COUNT = -5;
 // Horse Coin gambles: pay COIN_GAMBLE_COST, get back a uniform 0..COIN_GAMBLE_MAX_PAYOUT.
 // The mean payout equals the cost, so the expected value is zero.
@@ -37,6 +34,14 @@ const coinPlural = COIN_GAMBLE_COST === 1 ? "" : "s";
 
 function rollCoinPayout(): number {
 	return Math.floor(Math.random() * (COIN_GAMBLE_MAX_PAYOUT + 1));
+}
+
+function rollHorseChange(): number {
+	const { MIN_ROLL, MAX_ROLL } = config;
+	return (
+		Math.floor(Math.random() * (MAX_ROLL - MIN_ROLL + 1)) +
+		MIN_ROLL
+	);
 }
 
 /**
@@ -228,8 +233,7 @@ function simulateBulkPass(slugsToGamble, virtualInv, costPerHorse) {
 			continue;
 		}
 
-		const change =
-			Math.floor(Math.random() * rollFactor) + minRoll;
+		const change = rollHorseChange();
 		const targetValue = startValue + change;
 		const effectivelossthresh =
 			config.LOSS_THRESHOLD -
@@ -1385,9 +1389,7 @@ const gambleCommand = {
 							victim.slug,
 							inventory.horses.get(victim.slug) - 1,
 						);
-						const fChange =
-							Math.floor(Math.random() * rollFactor) +
-							minRoll;
+						const fChange = rollHorseChange();
 						const fTarget = victim.value + fChange;
 						const effectivelossthresh =
 							config.LOSS_THRESHOLD -
@@ -1420,8 +1422,7 @@ const gambleCommand = {
 			}
 
 			const startValue = HORSE_VALUES[slug].value;
-			const change =
-				Math.floor(Math.random() * rollFactor) + minRoll;
+			const change = rollHorseChange();
 			const targetValue = startValue + change;
 			const effectivelossthresh =
 				config.LOSS_THRESHOLD -
@@ -1677,8 +1678,7 @@ const gambleCommand = {
 				}
 			}
 
-			const change =
-				Math.floor(Math.random() * rollFactor) + minRoll;
+			const change = rollHorseChange();
 			const targetValue = startValue + change;
 			const effectivelossthresh =
 				config.LOSS_THRESHOLD -

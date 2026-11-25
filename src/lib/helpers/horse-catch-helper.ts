@@ -11,8 +11,6 @@ import { config } from "../config.js";
 import { weightedRandom } from "./random-helpers.js";
 import { recordUserStatsAndNotify } from "./user-stats.js";
 
-const { CATCH_DURATION_MS } = config;
-
 class ActiveHorseCatch {
 	private claimed: boolean;
 	public readonly timestamp: Temporal.Instant;
@@ -24,6 +22,7 @@ class ActiveHorseCatch {
 		private readonly message: Message,
 		public readonly answer: RegExp,
 		private readonly catchId: string,
+		private readonly durationMs: number,
 	) {
 		this.timestamp = Temporal.Now.instant();
 		this.claimed = false;
@@ -33,7 +32,7 @@ class ActiveHorseCatch {
 		return (
 			Temporal.Instant.compare(
 				this.timestamp.add({
-					milliseconds: CATCH_DURATION_MS,
+					milliseconds: this.durationMs,
 				}),
 				Temporal.Now.instant(),
 			) <= 0
@@ -211,11 +210,13 @@ export async function createHorseCatch(
 		allowedMentions: { parse: [] },
 	});
 
+	const durationMs = config.CATCH_DURATION_MS;
 	const activeCatch = new ActiveHorseCatch(
 		rewards,
 		message,
 		riddle.answer,
 		catchId,
+		durationMs,
 	);
 	activeHorseCatches.set(catchId, activeCatch);
 
@@ -225,5 +226,5 @@ export async function createHorseCatch(
 		}
 
 		void activeCatch.disableButton();
-	}, CATCH_DURATION_MS);
+	}, durationMs);
 }

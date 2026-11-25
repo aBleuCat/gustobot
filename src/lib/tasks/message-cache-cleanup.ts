@@ -1,14 +1,18 @@
 import { MessageCache } from "../models.js";
 import { config } from "../config.js";
 import devLog from "../helpers/dev-log.js";
+import {
+	setDynamicInterval,
+	type DynamicInterval,
+} from "../helpers/dynamic-interval.js";
 
-let messageCacheCleanupInterval: NodeJS.Timeout | undefined;
+let messageCacheCleanupInterval: DynamicInterval | undefined;
 
 export function startMessageCacheCleanup() {
 	if (messageCacheCleanupInterval) return;
 
-	messageCacheCleanupInterval = setInterval(() => {
-		(async () => {
+	messageCacheCleanupInterval = setDynamicInterval(
+		async () => {
 			try {
 				const cleanupThreshold =
 					Date.now() - config.MESSAGE_CACHE_CLEANUP_MS;
@@ -36,12 +40,13 @@ export function startMessageCacheCleanup() {
 					"bg",
 				);
 			}
-		})();
-	}, config.MESSAGE_CACHE_CLEANUP_MS);
+		},
+		() => config.MESSAGE_CACHE_CLEANUP_MS,
+	);
 }
 
 export function stopMessageCacheCleanup() {
 	if (!messageCacheCleanupInterval) return;
-	clearInterval(messageCacheCleanupInterval);
+	messageCacheCleanupInterval.stop();
 	messageCacheCleanupInterval = undefined;
 }

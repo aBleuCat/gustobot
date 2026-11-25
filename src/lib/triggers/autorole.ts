@@ -11,7 +11,6 @@ type RuleCacheInstance = {
 };
 
 const ruleCache = new Map<RuleCacheKey, RuleCacheInstance>();
-const { RULE_CACHE_TTL_MS } = config;
 
 async function getRules(
 	userId: string,
@@ -28,7 +27,7 @@ async function getRules(
 
 	ruleCache.set(key, {
 		rules,
-		expiresAt: Date.now() + RULE_CACHE_TTL_MS,
+		expiresAt: Date.now() + config.RULE_CACHE_TTL_MS,
 	});
 	return rules;
 }

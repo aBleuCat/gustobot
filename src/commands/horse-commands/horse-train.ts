@@ -22,7 +22,6 @@ import { config, immutConfig } from "../../lib/config.js";
 const HORSE_VALUES = castAsHorseData(rawHorseValues);
 const escapeRegex = (input: string) =>
 	input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const { TRAINING_PRICE_CONSTANT, TRAINING_PRICE_DIVISOR } = config;
 const TRAINING_DURATION_BEFORE_EXPIRATION = 2 * immutConfig.MINUTE_MS;
 
 export const data = new SlashCommandSubcommandBuilder()
@@ -124,8 +123,8 @@ export async function execute(
 	const { value, speed } = horseObject;
 
 	const price =
-		Math.floor(value / TRAINING_PRICE_DIVISOR) +
-		TRAINING_PRICE_CONSTANT;
+		Math.floor(value / config.TRAINING_PRICE_DIVISOR) +
+		config.TRAINING_PRICE_CONSTANT;
 	if (userCoins < price)
 		return interaction.reply({
 			content: `You do not have enough moneys to pay for the cost of training this horse\nIt costs ${price}, but you only have ${userCoins}`,

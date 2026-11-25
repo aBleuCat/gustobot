@@ -3,13 +3,8 @@ import type { Client } from "discord.js";
 import { config, immutConfig } from "../config.js";
 import { logToAllModChannels } from "../helpers/mod-log.js";
 import devLog from "../helpers/dev-log.js";
+import { setDynamicInterval } from "../helpers/dynamic-interval.js";
 
-const {
-	HEAP_THRESHOLD_MB,
-	CPU_WARN_PERCENT,
-	WARNING_COOLDOWN_MS,
-	RESOURCE_MONITOR_INTERVAL,
-} = config;
 const { SECOND_MS } = immutConfig;
 
 let lastCpuUsage = process.cpuUsage();
@@ -19,8 +14,8 @@ let lastWarningTime = 0;
 function startResourceMonitor(client: Client) {
 	console.log("[ResourceMonitor] Started monitoring resources.");
 
-	setInterval(() => {
-		(async () => {
+	setDynamicInterval(
+		async () => {
 			const memory = process.memoryUsage();
 			const heapUsedMB = memory.heapUsed / 1024 / 1024;
 			const rssMB = memory.rss / 1024 / 1024;
@@ -54,26 +49,27 @@ function startResourceMonitor(client: Client) {
 			// Check if thresholds are met and cooldown is expired
 			const now = Date.now();
 			if (
-				(heapUsedMB > HEAP_THRESHOLD_MB ||
-					cpuPercent > CPU_WARN_PERCENT) &&
-				now - lastWarningTime > WARNING_COOLDOWN_MS
+				(heapUsedMB > config.HEAP_THRESHOLD_MB ||
+					cpuPercent > config.CPU_WARN_PERCENT) &&
+				now - lastWarningTime > config.WARNING_COOLDOWN_MS
 			) {
 				lastWarningTime = now;
 				console.warn(
-					`[ResourceMonitor] ⚠️ THRESHOLD EXCEEDED - Heap: ${heapUsedMB.toFixed(2)} MB (Limit: ${HEAP_THRESHOLD_MB} MB) | CPU: ${cpuPercent.toFixed(2)}% (Limit: ${CPU_WARN_PERCENT}%)`,
+					`[ResourceMonitor] ⚠️ THRESHOLD EXCEEDED - Heap: ${heapUsedMB.toFixed(2)} MB (Limit: ${config.HEAP_THRESHOLD_MB} MB) | CPU: ${cpuPercent.toFixed(2)}% (Limit: ${config.CPU_WARN_PERCENT}%)`,
 				);
 				await devLog(
-					`[ResourceMonitor] ⚠️ THRESHOLD EXCEEDED - Heap: ${heapUsedMB.toFixed(2)} MB (Limit: ${HEAP_THRESHOLD_MB} MB) | CPU: ${cpuPercent.toFixed(2)}% (Limit: ${CPU_WARN_PERCENT}%)`,
+					`[ResourceMonitor] ⚠️ THRESHOLD EXCEEDED - Heap: ${heapUsedMB.toFixed(2)} MB (Limit: ${config.HEAP_THRESHOLD_MB} MB) | CPU: ${cpuPercent.toFixed(2)}% (Limit: ${config.CPU_WARN_PERCENT}%)`,
 				);
 
 				const logMessage = `⚠️ **HIGH RESOURCE USAGE DETECTED**\n
-				**Heap Memory:** ${heapUsedMB.toFixed(2)} MB\n
-				**CPU Usage:** ${cpuPercent.toFixed(2)}%\n
+				**Heap Memory:** ${heapUsedMB.toFixed(2)} MB (Limit: ${config.HEAP_THRESHOLD_MB} MB)\n
+				**CPU Usage:** ${cpuPercent.toFixed(2)}% (Limit: ${config.CPU_WARN_PERCENT}%)\n
 				The bot may become unresponsive or restart.`;
 				await logToAllModChannels(client, logMessage);
 			}
-		})();
-	}, RESOURCE_MONITOR_INTERVAL); // Check every 15 seconds
+		},
+		() => config.RESOURCE_MONITOR_INTERVAL,
+	); // Check every 15 seconds
 }
 
 export { startResourceMonitor };

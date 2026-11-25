@@ -21,6 +21,7 @@ import devLog from "../helpers/dev-log.js";
 import { activeHorseCatches } from "../helpers/horse-catch-helper.js";
 import logToModChannel, { init } from "../helpers/mod-log.js";
 import { isOrbitalOwner } from "../helpers/orbital-identity.js";
+import { setDynamicInterval } from "../helpers/dynamic-interval.js";
 import {
 	handleOrbitalCategory,
 	handleOrbitalAction,
@@ -43,7 +44,6 @@ type CatchDataStoreValue = {
 	_expiresAt?: number;
 };
 
-const { CATCH_DATA_TTL_MS, CATCH_DATA_CLEANUP_INTERVAL_MS } = config;
 const catchDataStore = new Map<string, CatchDataStoreValue>();
 type OrbitalUiInteraction =
 	| StringSelectMenuInteraction
@@ -70,17 +70,20 @@ const beatenRiddleResponses = [
 ];
 
 function startCatchDataCleanup(): void {
-	setInterval(() => {
-		const now = Date.now();
-		for (const [key, value] of catchDataStore) {
-			if (
-				value._expiresAt !== undefined &&
-				value._expiresAt <= now
-			) {
-				catchDataStore.delete(key);
+	setDynamicInterval(
+		() => {
+			const now = Date.now();
+			for (const [key, value] of catchDataStore) {
+				if (
+					value._expiresAt !== undefined &&
+					value._expiresAt <= now
+				) {
+					catchDataStore.delete(key);
+				}
 			}
-		}
-	}, CATCH_DATA_CLEANUP_INTERVAL_MS);
+		},
+		() => config.CATCH_DATA_CLEANUP_INTERVAL_MS,
+	);
 }
 
 // Registration
@@ -278,7 +281,7 @@ async function handleButtonCatch(interaction: Interaction) {
 	catchDataStore.delete(spawnId);
 	catchDataStore.set(interaction.user.id, {
 		...data,
-		_expiresAt: Date.now() + CATCH_DATA_TTL_MS,
+		_expiresAt: Date.now() + config.CATCH_DATA_TTL_MS,
 	});
 
 	const modal = new ModalBuilder()
