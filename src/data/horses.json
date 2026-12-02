@@ -64,7 +64,10 @@
 		"rarity": 225,
 		"speed": 170,
 		"link": "https://c.tenor.com/vVsC5JT4i2UAAAAd/tenor.gif",
-		"thumbnail": "https://i.imgur.com/pVxF48o.png"
+		"thumbnail": "https://i.imgur.com/pVxF48o.png",
+		"spawn": false,
+		"getByGamble": false,
+		"comp": false
 	},
 	"marble_renaissance": {
 		"name": "Horse of Marble and Renaissance",
