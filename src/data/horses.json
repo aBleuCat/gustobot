@@ -58,6 +58,14 @@
 		"speed": 155,
 		"link": "https://i.imgur.com/y0vp2Rf.png"
 	},
+	"art_works": {
+		"name": "Horse of Art and Works",
+		"value": 225,
+		"rarity": 225,
+		"speed": 170,
+		"link": "https://c.tenor.com/vVsC5JT4i2UAAAAd/tenor.gif",
+		"thumbnail": "https://i.imgur.com/pVxF48o.png"
+	},
 	"marble_renaissance": {
 		"name": "Horse of Marble and Renaissance",
 		"value": 225,
