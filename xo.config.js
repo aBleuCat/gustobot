@@ -29,6 +29,8 @@ export default [
 			curly: ["error", "multi-line"],
 			"id-denylist": ["error", "command"],
 			"@typescript-eslint/strict-boolean-expressions": "off",
+			// Prettier owns operator-parentheses formatting.
+			"@stylistic/no-mixed-operators": "off",
 			"@typescript-eslint/naming-convention": [
 				"error",
 				{

@@ -11,9 +11,7 @@ import { adminIds } from "./hacks-commands/shared.js";
 const mainCommand = new SlashCommandBuilder()
 	.setName("hacks")
 	.setDescription("Admin tools")
-	.setDefaultMemberPermissions(
-		PermissionFlagsBits.Administrator,
-	);
+	.setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
 
 const loader = new SubcommandLoader(
 	mainCommand,

@@ -205,6 +205,30 @@ export type ICatchRiddles = {
 	lowestRarity: number;
 	weight: number;
 } & mongoose.Document;
+export const effectCategory = {
+	Spawns: "spawns",
+	Gambling: "gambling",
+	Training: "training",
+	Ritual: "ritual",
+	Buying: "buying",
+	Selling: "selling",
+} as const;
+export type EffectCategory =
+	(typeof effectCategory)[keyof typeof effectCategory];
+export type IEffect = {
+	category: EffectCategory;
+	type: string;
+	value: number | string;
+	startTime?: Date;
+	readonly startTimeTemporal: Temporal.Instant;
+	endTime: Date;
+	readonly endTimeTemporal: Temporal.Instant;
+} & mongoose.Document;
+export type IUserEffects = {
+	userId: string;
+	effects: IEffect[];
+} & mongoose.Document;
+export type IGlobalEffects = IEffect;
 
 const ruleSchema = new mongoose.Schema<IRule>({
 	ruleId: String,
@@ -633,6 +657,67 @@ const catchRiddlesSchema = new mongoose.Schema<ICatchRiddles>({
 export const CatchRiddles = mongoose.model(
 	"CatchRiddles",
 	catchRiddlesSchema,
+);
+
+const effectSubschema = new mongoose.Schema<IEffect>(
+	{
+		category: {
+			type: String,
+			enum: effectCategory,
+			required: true,
+			index: true,
+		},
+		type: {
+			type: String,
+			required: true,
+		},
+		value: [Number, String],
+		startTime: Date,
+		endTime: { type: Date, required: true },
+	},
+	{ id: false },
+);
+/* eslint-disable unicorn/no-top-level-side-effects -- makes sense here */
+effectSubschema.virtual("startTimeTemporal").get(function (
+	this: IEffect,
+) {
+	if (this.startTime) {
+		return Temporal.Instant.fromEpochMilliseconds(
+			this.startTime.getTime(),
+		);
+	}
+
+	return undefined;
+});
+effectSubschema.virtual("endTimeTemporal").get(function (
+	this: IEffect,
+) {
+	return Temporal.Instant.fromEpochMilliseconds(
+		this.endTime.getTime(),
+	);
+});
+/* eslint-enable unicorn/no-top-level-side-effects */
+
+const globalEffectsSchema = new mongoose.Schema<IGlobalEffects>(
+	effectSubschema.obj,
+	{
+		id: true,
+	},
+);
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export const GlobalEffects = mongoose.model(
+	"GlobalEffects",
+	globalEffectsSchema,
+);
+
+const userEffectsSchema = new mongoose.Schema<IUserEffects>({
+	userId: { required: true, index: true, unique: true },
+	effects: { required: true, type: [effectSubschema], default: [] },
+});
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export const UserEffects = mongoose.model(
+	"UserEffects",
+	userEffectsSchema,
 );
 
 // Ensure indexes are created in MongoDB
