@@ -113,7 +113,14 @@ function applySpawnEffects(
 		const groups = spawnEffectTypeRegex.exec(type)?.groups;
 		if (!groups) continue;
 		const { operation, target } = groups;
-		if (!operation || !target || target !== slug) continue;
+		if (
+			!operation ||
+			!target ||
+			(target !== slug && target !== "all")
+		) {
+			continue;
+		}
+
 		// eslint-disable-next-line unicorn/prefer-switch
 		if (operation === "+") chanceAdd += value;
 		else if (operation === "*") chanceMultiply *= value;

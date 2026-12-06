@@ -704,6 +704,26 @@ const globalEffectsSchema = new mongoose.Schema<IGlobalEffects>(
 		id: true,
 	},
 );
+/* eslint-disable unicorn/no-top-level-side-effects -- makes sense here */
+globalEffectsSchema.virtual("startTimeTemporal").get(function (
+	this: IGlobalEffects,
+) {
+	if (this.startTime) {
+		return Temporal.Instant.fromEpochMilliseconds(
+			this.startTime.getTime(),
+		);
+	}
+
+	return undefined;
+});
+globalEffectsSchema.virtual("endTimeTemporal").get(function (
+	this: IGlobalEffects,
+) {
+	return Temporal.Instant.fromEpochMilliseconds(
+		this.endTime.getTime(),
+	);
+});
+/* eslint-enable unicorn/no-top-level-side-effects */
 // eslint-disable-next-line @typescript-eslint/naming-convention
 export const GlobalEffects = mongoose.model(
 	"GlobalEffects",
@@ -711,7 +731,12 @@ export const GlobalEffects = mongoose.model(
 );
 
 const userEffectsSchema = new mongoose.Schema<IUserEffects>({
-	userId: { required: true, index: true, unique: true },
+	userId: {
+		type: String,
+		required: true,
+		index: true,
+		unique: true,
+	},
 	effects: { required: true, type: [effectSubschema], default: [] },
 });
 // eslint-disable-next-line @typescript-eslint/naming-convention
