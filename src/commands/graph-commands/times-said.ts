@@ -21,11 +21,19 @@ type QuickChartInstance = {
 };
 
 type QuickChartConstructor = new () => QuickChartInstance;
+type ProgressUpdate = {
+	channelIndex: number;
+	channelCount: number;
+	channelName: string;
+	messageCount: number;
+	shouldForce: boolean;
+};
 type ScanContext = {
 	channels: GuildTextBasedChannel[];
 	userId: string;
 	searchString: string;
 	countsByDay: Map<string, number>;
+	onProgress?: (update: ProgressUpdate) => Promise<void>;
 };
 
 function isQuickChartConstructor(
@@ -68,17 +76,28 @@ function countOccurrences(content: string, searchString: string) {
 	return count;
 }
 
+// eslint-disable-next-line max-params -- The scan parameters are required and kept explicit for this bounded function.
 async function scanChannel(
 	channel: GuildTextBasedChannel,
 	userId: string,
 	searchString: string,
 	countsByDay: Map<string, number>,
-) {
-	async function scanPage(before?: string): Promise<void> {
+	onProgress?: (update: {
+		channelName: string;
+		messageCount: number;
+		shouldForce: boolean;
+	}) => Promise<void>,
+): Promise<number> {
+	let before: string | undefined;
+	let messageCount = 0;
+
+	while (true) {
+		// eslint-disable-next-line no-await-in-loop -- Fetch sequential pages to respect Discord pagination and rate limits.
 		const messages = await channel.messages.fetch(
 			before ? { limit: 100, before } : { limit: 100 },
 		);
-		if (messages.size === 0) return;
+		if (messages.size === 0) return messageCount;
+		messageCount += messages.size;
 
 		const oldestMessage = messages.reduce((oldest, message) =>
 			message.createdTimestamp < oldest.createdTimestamp
@@ -102,28 +121,67 @@ async function scanChannel(
 			);
 		});
 
-		if (messages.size === 100) {
-			await scanPage(oldestMessage.id);
+		if (
+			onProgress &&
+			(messageCount === messages.size ||
+				messageCount % 1000 === 0)
+		) {
+			// eslint-disable-next-line no-await-in-loop -- Progress updates are deliberately between sequential pages.
+			await onProgress({
+				channelName: channel.name,
+				messageCount,
+				shouldForce: false,
+			});
 		}
-	}
 
-	await scanPage();
+		if (messages.size !== 100) return messageCount;
+		before = oldestMessage.id;
+	}
 }
 
 async function scanChannels(
 	context: ScanContext,
 	index: number,
 ): Promise<void> {
-	const channel = context.channels[index];
-	if (!channel) return;
+	for (
+		let channelIndex = index;
+		channelIndex < context.channels.length;
+		channelIndex++
+	) {
+		const channel = context.channels[channelIndex];
+		if (!channel) continue;
 
-	await scanChannel(
-		channel,
-		context.userId,
-		context.searchString,
-		context.countsByDay,
-	);
-	await scanChannels(context, index + 1);
+		// eslint-disable-next-line no-await-in-loop -- Channels must be scanned sequentially to avoid Discord rate-limit bursts.
+		await context.onProgress?.({
+			channelIndex,
+			channelCount: context.channels.length,
+			channelName: channel.name,
+			messageCount: 0,
+			shouldForce: true,
+		});
+		// eslint-disable-next-line no-await-in-loop -- Sequential channel scans preserve the existing bounded API usage.
+		const messageCount = await scanChannel(
+			channel,
+			context.userId,
+			context.searchString,
+			context.countsByDay,
+			async (update) => {
+				await context.onProgress?.({
+					channelIndex,
+					channelCount: context.channels.length,
+					...update,
+				});
+			},
+		);
+		// eslint-disable-next-line no-await-in-loop -- Progress updates are deliberately between channel scans.
+		await context.onProgress?.({
+			channelIndex,
+			channelCount: context.channels.length,
+			channelName: channel.name,
+			messageCount,
+			shouldForce: true,
+		});
+	}
 }
 
 export const data = new SlashCommandSubcommandBuilder()
@@ -237,12 +295,99 @@ export async function execute(
 	await interaction.deferReply();
 
 	const countsByDay = new Map<string, number>();
+	const activeChannels = new Set<string>();
+	let lastProgressUpdate = Date.now();
+	let canEditInteraction = true;
+	const interactionLifetimeMs = 15 * 60 * 1000;
+	const deliverResult = async (
+		content: string,
+		files?: AttachmentBuilder[],
+	) => {
+		const isInteractionExpired =
+			Date.now() - interaction.createdTimestamp >=
+			interactionLifetimeMs;
+
+		if (canEditInteraction && !isInteractionExpired) {
+			try {
+				if (files) {
+					await interaction.editReply({
+						content,
+						files,
+						allowedMentions: { parse: [] },
+					});
+				} else {
+					await interaction.editReply({
+						content,
+						allowedMentions: { parse: [] },
+					});
+				}
+
+				return;
+			} catch (error: unknown) {
+				canEditInteraction = false;
+				console.warn(
+					"Times-said interaction reply is no longer available; sending results by DM.",
+					error,
+				);
+			}
+		}
+
+		const dmPayload = files ? { content, files } : { content };
+		await interaction.user
+			.send(dmPayload)
+			.catch((error: unknown) => {
+				console.warn(
+					"Could not DM times-said results.",
+					error,
+				);
+			});
+	};
+
+	const updateScanProgress = async (update: ProgressUpdate) => {
+		const {
+			channelIndex,
+			channelCount,
+			channelName,
+			messageCount,
+			shouldForce,
+		} = update;
+		if (!canEditInteraction) return;
+
+		const now = Date.now();
+		if (!shouldForce && now - lastProgressUpdate < 2000) return;
+
+		let content: string;
+		if (shouldForce) {
+			if (activeChannels.has(channelName)) {
+				activeChannels.delete(channelName);
+				content = `Scanned ${channelIndex + 1}/${channelCount} channels. Last: #${channelName} (${messageCount.toLocaleString()} messages)`;
+			} else {
+				activeChannels.add(channelName);
+				content = `Scanning channel ${channelIndex + 1}/${channelCount}: #${channelName}`;
+			}
+		} else {
+			content = `Scanning channel ${channelIndex + 1}/${channelCount}: #${channelName} (${messageCount.toLocaleString()} messages scanned)`;
+		}
+
+		lastProgressUpdate = now;
+		await interaction
+			.editReply({ content })
+			.catch((error: unknown) => {
+				canEditInteraction = false;
+				console.warn(
+					"Could not update times-said scan progress.",
+					error,
+				);
+			});
+	};
+
 	await scanChannels(
 		{
 			channels: readableChannels,
 			userId: interaction.user.id,
 			searchString,
 			countsByDay,
+			onProgress: updateScanProgress,
 		},
 		0,
 	);
@@ -259,10 +404,9 @@ export async function execute(
 			: "";
 
 	if (totalMatches === 0) {
-		await interaction.editReply({
-			content: `No messages containing “${originalSearchString}” were found for you in ${scope}.${skippedNote}`,
-			allowedMentions: { parse: [] },
-		});
+		await deliverResult(
+			`No messages containing “${originalSearchString}” were found for you in ${scope}.${skippedNote}`,
+		);
 		return;
 	}
 
@@ -285,6 +429,18 @@ export async function execute(
 		labels.push(label);
 		cumulativeCounts.push(cumulativeCount);
 	}
+
+	await interaction
+		.editReply({
+			content: "Scan complete. Generating the chart...",
+		})
+		.catch((error: unknown) => {
+			canEditInteraction = false;
+			console.warn(
+				"Could not update times-said chart progress.",
+				error,
+			);
+		});
 
 	const quickChartModule = await import("quickchart-js");
 	const quickChartConstructor = quickChartModule.default;
@@ -343,9 +499,8 @@ export async function execute(
 		},
 	);
 
-	await interaction.editReply({
-		content: `You said “${originalSearchString}” ${totalMatches} time(s) in ${scope}, starting ${firstDay}.${skippedNote}`,
-		files: [attachment],
-		allowedMentions: { parse: [] },
-	});
+	await deliverResult(
+		`You said “${originalSearchString}” ${totalMatches} time(s) in ${scope}, starting ${firstDay}.${skippedNote}`,
+		[attachment],
+	);
 }
