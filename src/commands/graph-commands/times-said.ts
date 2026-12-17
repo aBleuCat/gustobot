@@ -277,7 +277,7 @@ function getCachedScanState(cache?: ITimesSaidCache) {
 	};
 }
 
-function getCumulativeChartData(
+function getChartData(
 	countsByDay: Map<string, number>,
 	firstDay: string,
 	throughDate: string | undefined,
@@ -308,15 +308,14 @@ function getCumulativeChartData(
 		(count) => count > 0,
 	);
 	if (firstNonZeroIndex === -1) {
-		return { labels: [], cumulativeCounts: [] };
+		return { labels: [], counts: [] };
 	}
 
 	const maxDataPoints = 360;
 	const activeDayCount = dailyCounts.length - firstNonZeroIndex;
 	const bucketCount = Math.min(maxDataPoints, activeDayCount);
 	const labels: string[] = [];
-	const cumulativeCounts: number[] = [];
-	let cumulativeCount = 0;
+	const counts: number[] = [];
 	for (let bucket = 0; bucket < bucketCount; bucket++) {
 		const bucketStart =
 			firstNonZeroIndex +
@@ -324,19 +323,20 @@ function getCumulativeChartData(
 		const bucketEnd =
 			firstNonZeroIndex +
 			Math.floor(((bucket + 1) * activeDayCount) / bucketCount);
+		let bucketTotal = 0;
 		for (
 			let dayIndex = bucketStart;
 			dayIndex < bucketEnd;
 			dayIndex++
 		) {
-			cumulativeCount += dailyCounts[dayIndex]!;
+			bucketTotal += dailyCounts[dayIndex]!;
 		}
 
 		labels.push(dayLabels[bucketEnd - 1]!);
-		cumulativeCounts.push(cumulativeCount);
+		counts.push(bucketTotal);
 	}
 
-	return { labels, cumulativeCounts };
+	return { labels, counts };
 }
 
 function isValidDate(value: string) {
@@ -422,6 +422,16 @@ export const data = new SlashCommandSubcommandBuilder()
 	)
 	.addStringOption((option) =>
 		option
+			.setName("chart-type")
+			.setDescription("Choose the chart style")
+			.addChoices(
+				{ name: "Line", value: "line" },
+				{ name: "Bar", value: "bar" },
+			)
+			.setRequired(false),
+	)
+	.addStringOption((option) =>
+		option
 			.setName("from-date")
 			.setDescription("First UTC date to include (YYYY-MM-DD)")
 			.setMinLength(10)
@@ -456,6 +466,8 @@ async function executeTimesSaid(
 	const targetUser = interaction.options.getUser("user");
 	const isServerWide =
 		interaction.options.getBoolean("server-wide") ?? false;
+	const chartType =
+		interaction.options.getString("chart-type") ?? "line";
 	const fromDate =
 		interaction.options.getString("from-date") ?? undefined;
 	const throughDate =
@@ -757,7 +769,7 @@ async function executeTimesSaid(
 		.toArray()
 		.toSorted()
 		.find((day) => (filteredCountsByDay.get(day) ?? 0) > 0)!;
-	const { labels, cumulativeCounts } = getCumulativeChartData(
+	const { labels, counts } = getChartData(
 		filteredCountsByDay,
 		firstDay,
 		throughDate,
@@ -782,17 +794,19 @@ async function executeTimesSaid(
 		.setBackgroundColor("white")
 		.setVersion("3.9.1")
 		.setConfig({
-			type: "line",
+			type: chartType,
 			data: {
 				labels,
 				datasets: [
 					{
 						label: "Times said",
-						data: cumulativeCounts,
+						data: counts,
 						borderColor: "#5865F2",
 						backgroundColor: "rgba(88, 101, 242, 0.18)",
-						fill: true,
-						tension: 0.2,
+						...(chartType === "line" && {
+							fill: true,
+							tension: 0.2,
+						}),
 					},
 				],
 			},
@@ -810,7 +824,7 @@ async function executeTimesSaid(
 						beginAtZero: true,
 						title: {
 							display: true,
-							text: "Cumulative occurrences",
+							text: "Occurrences",
 						},
 					},
 				},
