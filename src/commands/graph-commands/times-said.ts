@@ -7,6 +7,7 @@ import {
 	type ChatInputCommandInteraction,
 	type GuildMember,
 	type GuildTextBasedChannel,
+	type Message,
 	SlashCommandSubcommandBuilder,
 } from "discord.js";
 import { isGuildTextBased } from "../../type-utils.js";
@@ -579,6 +580,7 @@ async function executeTimesSaid(
 	const activeChannels = new Set<string>();
 	let lastProgressUpdate = Date.now();
 	let canEditInteraction = true;
+	let dmProgressMessage: Message | undefined;
 	const interactionLifetimeMs = 15 * 60 * 1000;
 	const deliverResult = async (
 		content: string,
@@ -624,6 +626,47 @@ async function executeTimesSaid(
 			});
 	};
 
+	const updateProgressMessage = async (content: string) => {
+		if (canEditInteraction) {
+			try {
+				await interaction.editReply({ content });
+				return;
+			} catch (error: unknown) {
+				canEditInteraction = false;
+				console.warn(
+					"Could not update times-said scan progress; sending updates by DM.",
+					error,
+				);
+			}
+		}
+
+		if (dmProgressMessage) {
+			try {
+				dmProgressMessage = await dmProgressMessage.edit({
+					content,
+				});
+				return;
+			} catch (error: unknown) {
+				console.warn(
+					"Could not edit times-said DM progress.",
+					error,
+				);
+				dmProgressMessage = undefined;
+			}
+		}
+
+		try {
+			dmProgressMessage = await interaction.user.send({
+				content,
+			});
+		} catch (error: unknown) {
+			console.warn(
+				"Could not DM times-said scan progress.",
+				error,
+			);
+		}
+	};
+
 	const updateScanProgress = async (update: ProgressUpdate) => {
 		const {
 			channelIndex,
@@ -651,15 +694,7 @@ async function executeTimesSaid(
 		}
 
 		lastProgressUpdate = now;
-		await interaction
-			.editReply({ content })
-			.catch((error: unknown) => {
-				canEditInteraction = false;
-				console.warn(
-					"Could not update times-said scan progress.",
-					error,
-				);
-			});
+		await updateProgressMessage(content);
 	};
 
 	await scanChannels(
@@ -728,17 +763,9 @@ async function executeTimesSaid(
 		throughDate,
 	);
 
-	await interaction
-		.editReply({
-			content: "Scan complete. Generating the chart...",
-		})
-		.catch((error: unknown) => {
-			canEditInteraction = false;
-			console.warn(
-				"Could not update times-said chart progress.",
-				error,
-			);
-		});
+	await updateProgressMessage(
+		"Scan complete. Generating the chart...",
+	);
 
 	const quickChartModule = await import("quickchart-js");
 	const quickChartConstructor = quickChartModule.default;
