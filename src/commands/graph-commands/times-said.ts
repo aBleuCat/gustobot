@@ -279,15 +279,21 @@ function getCachedScanState(cache?: ITimesSaidCache) {
 function getCumulativeChartData(
 	countsByDay: Map<string, number>,
 	firstDay: string,
+	throughDate: string | undefined,
 ) {
 	const dayLabels: string[] = [];
 	const dailyCounts: number[] = [];
 	const today = new Date();
 	today.setUTCHours(0, 0, 0, 0);
 	const startDate = new Date(`${firstDay}T00:00:00.000Z`);
+	const requestedEndDate = throughDate
+		? new Date(`${throughDate}T00:00:00.000Z`)
+		: today;
+	const endDate =
+		requestedEndDate > today ? today : requestedEndDate;
 	const dayCount =
 		Math.floor(
-			(today.getTime() - startDate.getTime()) / 86_400_000,
+			(endDate.getTime() - startDate.getTime()) / 86_400_000,
 		) + 1;
 	for (let offset = 0; offset < dayCount; offset++) {
 		const day = new Date(startDate);
@@ -332,6 +338,47 @@ function getCumulativeChartData(
 	return { labels, cumulativeCounts };
 }
 
+function isValidDate(value: string) {
+	if (value.length !== 10 || value[4] !== "-" || value[7] !== "-") {
+		return false;
+	}
+
+	for (let index = 0; index < value.length; index++) {
+		if (index === 4 || index === 7) continue;
+
+		const characterCode = value.codePointAt(index);
+		if (
+			characterCode === undefined ||
+			characterCode < 48 ||
+			characterCode > 57
+		) {
+			return false;
+		}
+	}
+
+	const date = new Date(`${value}T00:00:00.000Z`);
+	return (
+		!Number.isNaN(date.getTime()) &&
+		date.toISOString().slice(0, 10) === value
+	);
+}
+
+function filterCountsByDateRange(
+	countsByDay: Map<string, number>,
+	fromDate: string | undefined,
+	throughDate: string | undefined,
+) {
+	return new Map(
+		countsByDay
+			.entries()
+			.filter(
+				([day]) =>
+					(fromDate === undefined || day >= fromDate) &&
+					(throughDate === undefined || day <= throughDate),
+			),
+	);
+}
+
 export const data = new SlashCommandSubcommandBuilder()
 	.setName("times-said")
 	.setDescription(
@@ -371,6 +418,22 @@ export const data = new SlashCommandSubcommandBuilder()
 				"Count messages from everyone in the server",
 			)
 			.setRequired(false),
+	)
+	.addStringOption((option) =>
+		option
+			.setName("from-date")
+			.setDescription("First UTC date to include (YYYY-MM-DD)")
+			.setMinLength(10)
+			.setMaxLength(10)
+			.setRequired(false),
+	)
+	.addStringOption((option) =>
+		option
+			.setName("through-date")
+			.setDescription("Last UTC date to include (YYYY-MM-DD)")
+			.setMinLength(10)
+			.setMaxLength(10)
+			.setRequired(false),
 	);
 
 async function executeTimesSaid(
@@ -392,10 +455,44 @@ async function executeTimesSaid(
 	const targetUser = interaction.options.getUser("user");
 	const isServerWide =
 		interaction.options.getBoolean("server-wide") ?? false;
+	const fromDate =
+		interaction.options.getString("from-date") ?? undefined;
+	const throughDate =
+		interaction.options.getString("through-date") ?? undefined;
 	if (targetUser && isServerWide) {
 		await interaction.reply({
 			content:
 				"Choose either a specific user or server-wide search, not both.",
+			flags: [MessageFlags.Ephemeral],
+		});
+		return;
+	}
+
+	if (fromDate !== undefined && !isValidDate(fromDate)) {
+		await interaction.reply({
+			content:
+				"From date must be a real date in YYYY-MM-DD format.",
+			flags: [MessageFlags.Ephemeral],
+		});
+		return;
+	}
+
+	if (throughDate !== undefined && !isValidDate(throughDate)) {
+		await interaction.reply({
+			content:
+				"Through date must be a real date in YYYY-MM-DD format.",
+			flags: [MessageFlags.Ephemeral],
+		});
+		return;
+	}
+
+	if (
+		fromDate !== undefined &&
+		throughDate !== undefined &&
+		fromDate > throughDate
+	) {
+		await interaction.reply({
+			content: "From date must be on or before through date.",
 			flags: [MessageFlags.Ephemeral],
 		});
 		return;
@@ -588,7 +685,12 @@ async function executeTimesSaid(
 		console.error("Could not save times-said cache.", error);
 	}
 
-	const totalMatches = countsByDay
+	const filteredCountsByDay = filterCountsByDateRange(
+		countsByDay,
+		fromDate,
+		throughDate,
+	);
+	const totalMatches = filteredCountsByDay
 		.values()
 		.reduce((total, count) => total + count, 0);
 	const scope = selectedChannel
@@ -599,6 +701,10 @@ async function executeTimesSaid(
 		: targetUser
 			? `for ${targetUser.username}`
 			: "for you";
+	const dateRangeLabel =
+		fromDate !== undefined || throughDate !== undefined
+			? ` (${fromDate ?? "earliest available date"} to ${throughDate ?? "today"} UTC)`
+			: "";
 	const skippedNote =
 		skippedChannels > 0
 			? `\nSkipped ${skippedChannels} channel(s) without message-history access.`
@@ -606,19 +712,20 @@ async function executeTimesSaid(
 
 	if (totalMatches === 0) {
 		await deliverResult(
-			`No messages containing “${originalSearchString}” were found ${targetLabel} in ${scope}.${skippedNote}`,
+			`No messages containing “${originalSearchString}” were found ${targetLabel} in ${scope}${dateRangeLabel}.${skippedNote}`,
 		);
 		return;
 	}
 
-	const firstDay = countsByDay
+	const firstDay = filteredCountsByDay
 		.keys()
 		.toArray()
 		.toSorted()
-		.find((day) => (countsByDay.get(day) ?? 0) > 0)!;
+		.find((day) => (filteredCountsByDay.get(day) ?? 0) > 0)!;
 	const { labels, cumulativeCounts } = getCumulativeChartData(
-		countsByDay,
+		filteredCountsByDay,
 		firstDay,
+		throughDate,
 	);
 
 	await interaction
@@ -666,7 +773,7 @@ async function executeTimesSaid(
 				plugins: {
 					title: {
 						display: true,
-						text: `Occurrences of “${originalSearchString}” in ${scope}, ${targetLabel}`,
+						text: `Occurrences of “${originalSearchString}” in ${scope}, ${targetLabel}${dateRangeLabel}`,
 					},
 					legend: { display: false },
 				},
@@ -691,7 +798,7 @@ async function executeTimesSaid(
 	);
 
 	await deliverResult(
-		`“${originalSearchString}” appeared ${totalMatches} time(s) ${targetLabel} in ${scope}, starting ${firstDay}.${skippedNote}`,
+		`“${originalSearchString}” appeared ${totalMatches} time(s) ${targetLabel} in ${scope}${dateRangeLabel}, starting ${firstDay}.${skippedNote}`,
 		[attachment],
 	);
 }
