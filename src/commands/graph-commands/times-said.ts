@@ -10,6 +10,12 @@ import {
 	SlashCommandSubcommandBuilder,
 } from "discord.js";
 import { isGuildTextBased } from "../../type-utils.js";
+import {
+	TimesSaidCache,
+	type ITimesSaidCache,
+} from "../../lib/models.js";
+
+let isGraphRunning = false;
 
 type QuickChartInstance = {
 	setWidth(width: number): QuickChartInstance;
@@ -30,10 +36,16 @@ type ProgressUpdate = {
 };
 type ScanContext = {
 	channels: GuildTextBasedChannel[];
-	userId: string;
+	userId: string | undefined;
 	searchString: string;
 	countsByDay: Map<string, number>;
+	channelCursors: Map<string, string>;
 	onProgress?: (update: ProgressUpdate) => Promise<void>;
+};
+
+type ChannelScanResult = {
+	messageCount: number;
+	cursor?: string;
 };
 
 function isQuickChartConstructor(
@@ -76,27 +88,28 @@ function countOccurrences(content: string, searchString: string) {
 	return count;
 }
 
-// eslint-disable-next-line max-params -- The scan parameters are required and kept explicit for this bounded function.
 async function scanChannel(
 	channel: GuildTextBasedChannel,
-	userId: string,
-	searchString: string,
-	countsByDay: Map<string, number>,
-	onProgress?: (update: {
-		channelName: string;
-		messageCount: number;
-		shouldForce: boolean;
-	}) => Promise<void>,
-): Promise<number> {
+	context: ScanContext,
+): Promise<ChannelScanResult> {
+	const previousCursor = context.channelCursors.get(channel.id);
 	let before: string | undefined;
 	let messageCount = 0;
+	let newestCursor = previousCursor;
 
 	while (true) {
 		// eslint-disable-next-line no-await-in-loop -- Fetch sequential pages to respect Discord pagination and rate limits.
 		const messages = await channel.messages.fetch(
-			before ? { limit: 100, before } : { limit: 100 },
+			before
+				? { limit: 100, before, cache: false }
+				: { limit: 100, cache: false },
 		);
-		if (messages.size === 0) return messageCount;
+		if (messages.size === 0) {
+			return newestCursor
+				? { messageCount, cursor: newestCursor }
+				: { messageCount };
+		}
+
 		messageCount += messages.size;
 
 		const oldestMessage = messages.reduce((oldest, message) =>
@@ -104,37 +117,68 @@ async function scanChannel(
 				? message
 				: oldest,
 		);
+		const newestMessage = messages.reduce((newest, message) =>
+			BigInt(message.id) > BigInt(newest.id) ? message : newest,
+		);
+		if (
+			!newestCursor ||
+			BigInt(newestMessage.id) > BigInt(newestCursor)
+		) {
+			newestCursor = newestMessage.id;
+		}
+
+		const isAtPreviousCursor =
+			previousCursor !== undefined &&
+			messages.some(
+				(message) =>
+					BigInt(message.id) <= BigInt(previousCursor),
+			);
 
 		messages.forEach((message) => {
-			if (message.author.id !== userId) return;
+			const isAtOrBeforePreviousCursor =
+				previousCursor !== undefined &&
+				BigInt(message.id) <= BigInt(previousCursor);
+			if (
+				isAtOrBeforePreviousCursor ||
+				(context.userId !== undefined &&
+					message.author.id !== context.userId)
+			) {
+				return;
+			}
 
 			const occurrences = countOccurrences(
 				message.content.toLowerCase(),
-				searchString,
+				context.searchString,
 			);
+
 			if (occurrences === 0) return;
 
 			const day = message.createdAt.toISOString().slice(0, 10);
-			countsByDay.set(
+			context.countsByDay.set(
 				day,
-				(countsByDay.get(day) ?? 0) + occurrences,
+				(context.countsByDay.get(day) ?? 0) + occurrences,
 			);
 		});
 
 		if (
-			onProgress &&
+			context.onProgress &&
 			(messageCount === messages.size ||
 				messageCount % 1000 === 0)
 		) {
 			// eslint-disable-next-line no-await-in-loop -- Progress updates are deliberately between sequential pages.
-			await onProgress({
+			await context.onProgress({
+				channelIndex: context.channels.indexOf(channel),
+				channelCount: context.channels.length,
 				channelName: channel.name,
 				messageCount,
 				shouldForce: false,
 			});
 		}
 
-		if (messages.size !== 100) return messageCount;
+		if (isAtPreviousCursor || messages.size !== 100) {
+			return { messageCount, cursor: newestCursor };
+		}
+
 		before = oldestMessage.id;
 	}
 }
@@ -160,34 +204,138 @@ async function scanChannels(
 			shouldForce: true,
 		});
 		// eslint-disable-next-line no-await-in-loop -- Sequential channel scans preserve the existing bounded API usage.
-		const messageCount = await scanChannel(
-			channel,
-			context.userId,
-			context.searchString,
-			context.countsByDay,
-			async (update) => {
-				await context.onProgress?.({
-					channelIndex,
-					channelCount: context.channels.length,
-					...update,
-				});
-			},
-		);
+		const result = await scanChannel(channel, context);
+		if (result.cursor) {
+			context.channelCursors.set(channel.id, result.cursor);
+		}
+
 		// eslint-disable-next-line no-await-in-loop -- Progress updates are deliberately between channel scans.
 		await context.onProgress?.({
 			channelIndex,
 			channelCount: context.channels.length,
 			channelName: channel.name,
-			messageCount,
+			messageCount: result.messageCount,
 			shouldForce: true,
 		});
 	}
 }
 
+async function saveTimesSaidCache(
+	cacheKey: string,
+	countsByDay: Map<string, number>,
+	channelCursors: Map<string, string>,
+) {
+	await TimesSaidCache.findOneAndUpdate(
+		{ cacheKey },
+		{
+			$set: {
+				countsByDay: Object.fromEntries(countsByDay),
+				channelCursors: Object.fromEntries(channelCursors),
+			},
+		},
+		{ upsert: true, new: true, setDefaultsOnInsert: true },
+	);
+
+	const staleCaches = await TimesSaidCache.find()
+		.sort({ updatedAt: -1, _id: -1 })
+		.skip(5)
+		.select("_id")
+		.lean();
+	if (staleCaches.length > 0) {
+		await TimesSaidCache.deleteMany({
+			_id: { $in: staleCaches.map((cache) => cache._id) },
+		});
+	}
+}
+
+async function loadTimesSaidCache(
+	cacheKey: string,
+): Promise<ITimesSaidCache | undefined> {
+	try {
+		const cachedResult = await TimesSaidCache.findOne({
+			cacheKey,
+		}).exec();
+		return cachedResult ?? undefined;
+	} catch (error: unknown) {
+		console.error(
+			"Could not load times-said cache; scanning full history.",
+			error,
+		);
+		return undefined;
+	}
+}
+
+function getCachedScanState(cache?: ITimesSaidCache) {
+	return {
+		countsByDay: cache
+			? new Map<string, number>(cache.countsByDay)
+			: new Map<string, number>(),
+		channelCursors: cache
+			? new Map<string, string>(cache.channelCursors)
+			: new Map<string, string>(),
+	};
+}
+
+function getCumulativeChartData(
+	countsByDay: Map<string, number>,
+	firstDay: string,
+) {
+	const dayLabels: string[] = [];
+	const dailyCounts: number[] = [];
+	const today = new Date();
+	today.setUTCHours(0, 0, 0, 0);
+	const startDate = new Date(`${firstDay}T00:00:00.000Z`);
+	const dayCount =
+		Math.floor(
+			(today.getTime() - startDate.getTime()) / 86_400_000,
+		) + 1;
+	for (let offset = 0; offset < dayCount; offset++) {
+		const day = new Date(startDate);
+		day.setUTCDate(startDate.getUTCDate() + offset);
+		const label = day.toISOString().slice(0, 10);
+		dayLabels.push(label);
+		dailyCounts.push(countsByDay.get(label) ?? 0);
+	}
+
+	const firstNonZeroIndex = dailyCounts.findIndex(
+		(count) => count > 0,
+	);
+	if (firstNonZeroIndex === -1) {
+		return { labels: [], cumulativeCounts: [] };
+	}
+
+	const maxDataPoints = 360;
+	const activeDayCount = dailyCounts.length - firstNonZeroIndex;
+	const bucketCount = Math.min(maxDataPoints, activeDayCount);
+	const labels: string[] = [];
+	const cumulativeCounts: number[] = [];
+	let cumulativeCount = 0;
+	for (let bucket = 0; bucket < bucketCount; bucket++) {
+		const bucketStart =
+			firstNonZeroIndex +
+			Math.floor((bucket * activeDayCount) / bucketCount);
+		const bucketEnd =
+			firstNonZeroIndex +
+			Math.floor(((bucket + 1) * activeDayCount) / bucketCount);
+		for (
+			let dayIndex = bucketStart;
+			dayIndex < bucketEnd;
+			dayIndex++
+		) {
+			cumulativeCount += dailyCounts[dayIndex]!;
+		}
+
+		labels.push(dayLabels[bucketEnd - 1]!);
+		cumulativeCounts.push(cumulativeCount);
+	}
+
+	return { labels, cumulativeCounts };
+}
+
 export const data = new SlashCommandSubcommandBuilder()
 	.setName("times-said")
 	.setDescription(
-		"Graph how often you have said a string in this server",
+		"Graph how often a string was said in this server",
 	)
 	.addStringOption((option) =>
 		option
@@ -209,9 +357,23 @@ export const data = new SlashCommandSubcommandBuilder()
 				ChannelType.GuildAnnouncement,
 			)
 			.setRequired(false),
+	)
+	.addUserOption((option) =>
+		option
+			.setName("user")
+			.setDescription("Only count messages from this user")
+			.setRequired(false),
+	)
+	.addBooleanOption((option) =>
+		option
+			.setName("server-wide")
+			.setDescription(
+				"Count messages from everyone in the server",
+			)
+			.setRequired(false),
 	);
 
-export async function execute(
+async function executeTimesSaid(
 	interaction: ChatInputCommandInteraction,
 ) {
 	const { guild } = interaction;
@@ -227,6 +389,18 @@ export async function execute(
 		"string",
 		true,
 	);
+	const targetUser = interaction.options.getUser("user");
+	const isServerWide =
+		interaction.options.getBoolean("server-wide") ?? false;
+	if (targetUser && isServerWide) {
+		await interaction.reply({
+			content:
+				"Choose either a specific user or server-wide search, not both.",
+			flags: [MessageFlags.Ephemeral],
+		});
+		return;
+	}
+
 	if (!originalSearchString.trim()) {
 		await interaction.reply({
 			content: "The string to search for cannot be blank.",
@@ -294,7 +468,17 @@ export async function execute(
 
 	await interaction.deferReply();
 
-	const countsByDay = new Map<string, number>();
+	const cacheKey = JSON.stringify([
+		guild.id,
+		isServerWide ? null : (targetUser?.id ?? interaction.user.id),
+		searchString,
+		selectedChannel?.id ?? null,
+		readableChannels.map((channel) => channel.id).toSorted(),
+	]);
+	const cachedResult = await loadTimesSaidCache(cacheKey);
+
+	const { countsByDay, channelCursors } =
+		getCachedScanState(cachedResult);
 	const activeChannels = new Set<string>();
 	let lastProgressUpdate = Date.now();
 	let canEditInteraction = true;
@@ -384,13 +568,25 @@ export async function execute(
 	await scanChannels(
 		{
 			channels: readableChannels,
-			userId: interaction.user.id,
+			userId: isServerWide
+				? undefined
+				: (targetUser?.id ?? interaction.user.id),
 			searchString,
 			countsByDay,
+			channelCursors,
 			onProgress: updateScanProgress,
 		},
 		0,
 	);
+	try {
+		await saveTimesSaidCache(
+			cacheKey,
+			countsByDay,
+			channelCursors,
+		);
+	} catch (error: unknown) {
+		console.error("Could not save times-said cache.", error);
+	}
 
 	const totalMatches = countsByDay
 		.values()
@@ -398,6 +594,11 @@ export async function execute(
 	const scope = selectedChannel
 		? `#${selectedChannel.name}`
 		: guild.name;
+	const targetLabel = isServerWide
+		? "for everyone"
+		: targetUser
+			? `for ${targetUser.username}`
+			: "for you";
 	const skippedNote =
 		skippedChannels > 0
 			? `\nSkipped ${skippedChannels} channel(s) without message-history access.`
@@ -405,30 +606,20 @@ export async function execute(
 
 	if (totalMatches === 0) {
 		await deliverResult(
-			`No messages containing “${originalSearchString}” were found for you in ${scope}.${skippedNote}`,
+			`No messages containing “${originalSearchString}” were found ${targetLabel} in ${scope}.${skippedNote}`,
 		);
 		return;
 	}
 
-	const firstDay = countsByDay.keys().toArray().toSorted()[0]!;
-	const labels: string[] = [];
-	const cumulativeCounts: number[] = [];
-	let cumulativeCount = 0;
-	const today = new Date();
-	today.setUTCHours(0, 0, 0, 0);
-	const startDate = new Date(`${firstDay}T00:00:00.000Z`);
-	const dayCount =
-		Math.floor(
-			(today.getTime() - startDate.getTime()) / 86_400_000,
-		) + 1;
-	for (let offset = 0; offset < dayCount; offset++) {
-		const day = new Date(startDate);
-		day.setUTCDate(startDate.getUTCDate() + offset);
-		const label = day.toISOString().slice(0, 10);
-		cumulativeCount += countsByDay.get(label) ?? 0;
-		labels.push(label);
-		cumulativeCounts.push(cumulativeCount);
-	}
+	const firstDay = countsByDay
+		.keys()
+		.toArray()
+		.toSorted()
+		.find((day) => (countsByDay.get(day) ?? 0) > 0)!;
+	const { labels, cumulativeCounts } = getCumulativeChartData(
+		countsByDay,
+		firstDay,
+	);
 
 	await interaction
 		.editReply({
@@ -475,7 +666,7 @@ export async function execute(
 				plugins: {
 					title: {
 						display: true,
-						text: `Occurrences of “${originalSearchString}” in ${scope}`,
+						text: `Occurrences of “${originalSearchString}” in ${scope}, ${targetLabel}`,
 					},
 					legend: { display: false },
 				},
@@ -500,7 +691,27 @@ export async function execute(
 	);
 
 	await deliverResult(
-		`You said “${originalSearchString}” ${totalMatches} time(s) in ${scope}, starting ${firstDay}.${skippedNote}`,
+		`“${originalSearchString}” appeared ${totalMatches} time(s) ${targetLabel} in ${scope}, starting ${firstDay}.${skippedNote}`,
 		[attachment],
 	);
+}
+
+export async function execute(
+	interaction: ChatInputCommandInteraction,
+) {
+	if (isGraphRunning) {
+		await interaction.reply({
+			content:
+				"A times-said graph is already running. Please try again later.",
+			flags: [MessageFlags.Ephemeral],
+		});
+		return;
+	}
+
+	isGraphRunning = true;
+	try {
+		await executeTimesSaid(interaction);
+	} finally {
+		isGraphRunning = false;
+	}
 }

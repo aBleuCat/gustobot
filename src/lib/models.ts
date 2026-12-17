@@ -79,6 +79,11 @@ export type IMessageCache = {
 	lastMessageTime: number;
 	recentMessages: string[];
 } & mongoose.Document;
+export type ITimesSaidCache = {
+	cacheKey: string;
+	countsByDay: Map<string, number>;
+	channelCursors: Map<string, string>;
+} & mongoose.Document;
 export type IPingResponse = {
 	message: string;
 	weight: number;
@@ -345,6 +350,28 @@ export const MessageCache = mongoose.model(
 		lastMessageTime: { type: Number, default: 0 },
 		recentMessages: { type: [String], default: [] },
 	}),
+);
+
+const timesSaidCacheSchema = new mongoose.Schema<ITimesSaidCache>(
+	{
+		cacheKey: { type: String, required: true, unique: true },
+		countsByDay: {
+			type: Map,
+			of: Number,
+			default: () => new Map(),
+		},
+		channelCursors: {
+			type: Map,
+			of: String,
+			default: () => new Map(),
+		},
+	},
+	{ timestamps: true },
+);
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export const TimesSaidCache = mongoose.model(
+	"TimesSaidCache",
+	timesSaidCacheSchema,
 );
 
 // eslint-disable-next-line @typescript-eslint/naming-convention
