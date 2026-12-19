@@ -43,6 +43,7 @@ import devLog, { initDevLog } from "./lib/helpers/dev-log.js";
 import { immutConfig } from "./lib/config.js";
 import initOrbital from "./lib/helpers/orbital-master.js";
 import { startPresenceRotation } from "./lib/tasks/presence-rotation.js";
+import { startEffectCleanupTask } from "./lib/tasks/effect-cleanup.js";
 
 dotenv.config();
 
@@ -426,6 +427,7 @@ try {
 	startRoleReverter(client);
 	startHorseLeaderboardStatsTask();
 	startDailyStatsArchiveTask();
+	startEffectCleanupTask();
 	await client.login(envToken);
 } catch (error: unknown) {
 	throw new Error(

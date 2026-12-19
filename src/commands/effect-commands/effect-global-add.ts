@@ -10,7 +10,7 @@ const isNumber = (value: string) =>
 
 // eslint-disable-next-line @typescript-eslint/no-restricted-types
 function isNullish(input: unknown): input is null | undefined {
-	return input === null && input === undefined;
+	return input === null || input === undefined;
 }
 
 export const data = new SlashCommandSubcommandBuilder()

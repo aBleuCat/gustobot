@@ -229,6 +229,14 @@ export type IUserEffects = {
 	effects: IEffect[];
 } & mongoose.Document;
 export type IGlobalEffects = IEffect;
+export type IUserItems = {
+	userId: string;
+	basicItems: Map<string, number>;
+	customizableItems: Array<{
+		name: string;
+		data: Map<string, number>;
+	}>;
+};
 
 const ruleSchema = new mongoose.Schema<IRule>({
 	ruleId: String,
@@ -671,7 +679,17 @@ const effectSubschema = new mongoose.Schema<IEffect>(
 			type: String,
 			required: true,
 		},
-		value: [Number, String],
+		value: {
+			type: mongoose.Schema.Types.Mixed,
+			required: true,
+			validate: {
+				validator: (value: unknown) =>
+					typeof value === "string" ||
+					(typeof value === "number" &&
+						Number.isFinite(value)),
+				message: "value must be a finite number or a string",
+			},
+		},
 		startTime: Date,
 		endTime: { type: Date, required: true },
 	},
