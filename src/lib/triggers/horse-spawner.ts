@@ -12,6 +12,7 @@ import {
 	type HorsesSpawnPingSetting,
 	UserEffects,
 	GlobalEffects,
+	ServerEffects,
 	type IEffect,
 } from "../models.js";
 import stringSimilarity from "../helpers/similarity-helper.js";
@@ -155,7 +156,7 @@ function rollHorseSpawns(
 		);
 		const chance = applySpawnEffects(effects, baseChance, slug);
 
-		if (Math.floor(Math.random() * chance) !== 0) {
+		if (chance <= 0 || Math.floor(Math.random() * chance) !== 0) {
 			continue;
 		}
 
@@ -550,9 +551,13 @@ async function handleHorseSpawn(message: Message) {
 		userId: message.author.id,
 	});
 	const globalEffects = await GlobalEffects.find({});
+	const serverEffects = await ServerEffects.findOne({
+		guildId: message.guild.id,
+	});
 	const allEffects = [
 		...(userEffects?.effects ?? []),
 		...globalEffects,
+		...(serverEffects?.effects ?? []),
 	];
 	const effects: IEffect[] = allEffects.filter(
 		(effect) =>

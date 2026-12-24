@@ -212,10 +212,11 @@ export const effectCategory = {
 	Ritual: "ritual",
 	Buying: "buying",
 	Selling: "selling",
+	Description: "description",
 } as const;
 export type EffectCategory =
 	(typeof effectCategory)[keyof typeof effectCategory];
-export type IEffect = {
+export type IEffectProps = {
 	category: EffectCategory;
 	type: string;
 	value: number | string;
@@ -223,20 +224,55 @@ export type IEffect = {
 	readonly startTimeTemporal: Temporal.Instant;
 	endTime: Date;
 	readonly endTimeTemporal: Temporal.Instant;
-} & mongoose.Document;
+};
+export type IEffect = IEffectProps & mongoose.Document;
 export type IUserEffects = {
 	userId: string;
 	effects: IEffect[];
 } & mongoose.Document;
+export type IServerEffects = {
+	guildId: string;
+	effects: IEffect[];
+} & mongoose.Document;
 export type IGlobalEffects = IEffect;
+export type ICustomizableItems = {
+	name: string;
+	lastUsed?: Date;
+	data: Map<string, number>;
+} & mongoose.Document;
 export type IUserItems = {
 	userId: string;
 	basicItems: Map<string, number>;
-	customizableItems: Array<{
-		name: string;
-		data: Map<string, number>;
-	}>;
-};
+	basicItemLastUsed: Map<string, Date>;
+	customizableItems: ICustomizableItems[];
+} & mongoose.Document;
+
+const isEffectValue = (value: unknown): value is number | string =>
+	typeof value === "string" ||
+	(typeof value === "number" && Number.isFinite(value));
+const isEffectCategory = (input: unknown): input is EffectCategory =>
+	(Object.values(effectCategory) as unknown[]).includes(input);
+export function isEffect(input: unknown): input is IEffectProps {
+	if (typeof input !== "object" || input === null) {
+		return false;
+	}
+
+	const record = input as Record<string, unknown>;
+
+	return !(
+		!isEffectCategory(record.category) ||
+		typeof record.type !== "string" ||
+		!isEffectValue(record.value) ||
+		(record.startTime !== undefined &&
+			record.startTime instanceof Date) ||
+		record.endTime instanceof Date
+	);
+}
+
+export const isEffectLikeArray = (
+	input: unknown,
+): input is IEffectProps[] =>
+	Array.isArray(input) && input.every((item) => isEffect(item));
 
 const ruleSchema = new mongoose.Schema<IRule>({
 	ruleId: String,
@@ -761,6 +797,64 @@ const userEffectsSchema = new mongoose.Schema<IUserEffects>({
 export const UserEffects = mongoose.model(
 	"UserEffects",
 	userEffectsSchema,
+);
+
+const serverEffectsSchema = new mongoose.Schema<IServerEffects>({
+	guildId: {
+		type: String,
+		required: true,
+		index: true,
+		unique: true,
+	},
+	effects: { required: true, type: [effectSubschema], default: [] },
+});
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export const ServerEffects = mongoose.model(
+	"ServerEffects",
+	serverEffectsSchema,
+);
+
+const customizableItemSchema =
+	new mongoose.Schema<ICustomizableItems>({
+		name: { type: String, required: true },
+		lastUsed: { type: Date, required: false },
+		data: {
+			type: Map,
+			of: Number,
+			required: true,
+			default: () => new Map<string, number>(),
+		},
+	});
+const userItemsSchema = new mongoose.Schema<IUserItems>({
+	userId: {
+		type: String,
+		required: true,
+		unique: true,
+		index: true,
+	},
+	basicItems: {
+		type: Map,
+		of: Number,
+		required: true,
+		default: () => new Map<string, number>(),
+	},
+	basicItemLastUsed: {
+		type: Map,
+		of: Date,
+		required: true,
+		default: () => new Map<string, Date>(),
+	},
+	customizableItems: {
+		type: [customizableItemSchema],
+		required: true,
+		default: [],
+	},
+});
+
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export const UserItems = mongoose.model<IUserItems>(
+	"UserItems",
+	userItemsSchema,
 );
 
 // Ensure indexes are created in MongoDB

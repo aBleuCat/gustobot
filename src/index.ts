@@ -44,6 +44,7 @@ import { immutConfig } from "./lib/config.js";
 import initOrbital from "./lib/helpers/orbital-master.js";
 import { startPresenceRotation } from "./lib/tasks/presence-rotation.js";
 import { startEffectCleanupTask } from "./lib/tasks/effect-cleanup.js";
+import { registerEmojiHelper } from "./lib/helpers/emoji-helpers.js";
 
 dotenv.config();
 
@@ -388,6 +389,7 @@ client.once(Events.ClientReady, () => {
 		}
 
 		void initOrbital(client);
+		await registerEmojiHelper(client);
 	})();
 });
 
