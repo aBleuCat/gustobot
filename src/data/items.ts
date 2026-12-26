@@ -1170,6 +1170,7 @@ export const largeBoosterIII = new Item({
 export const oldChristmasySock = new Item({
 	slug: "old_christmasy_sock",
 	name: "Old Christmasy Sock",
+	emojiName: "christmas_sock",
 	description:
 		"Does nothing. When used, it gives you the sock back.",
 	checkInputs: [],

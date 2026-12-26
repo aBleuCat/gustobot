@@ -13,7 +13,7 @@ const CUSTOM_ITEM_PREFIX = "custom:";
 
 export const data = new SlashCommandSubcommandBuilder()
 	.setName("use")
-	.setDescription("Use an item from your inventory")
+	.setDescription("You should probably use /items inventory instead")
 	.addStringOption((option) =>
 		option
 			.setName("item")
