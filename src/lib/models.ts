@@ -210,6 +210,138 @@ export type ICatchRiddles = {
 	lowestRarity: number;
 	weight: number;
 } & mongoose.Document;
+export const effectCategory = {
+	Spawns: "spawns",
+	Gambling: "gambling",
+	Training: "training",
+	Ritual: "ritual",
+	Buying: "buying",
+	Selling: "selling",
+	Description: "description",
+} as const;
+export type EffectCategory =
+	(typeof effectCategory)[keyof typeof effectCategory];
+export type IEffectProps = {
+	category: EffectCategory;
+	type: string;
+	value: number | string;
+	startTime?: Date;
+	readonly startTimeTemporal: Temporal.Instant;
+	endTime: Date;
+	readonly endTimeTemporal: Temporal.Instant;
+};
+export type IEffect = IEffectProps & mongoose.Document;
+export type IUserEffects = {
+	userId: string;
+	effects: IEffect[];
+} & mongoose.Document;
+export type IServerEffects = {
+	guildId: string;
+	effects: IEffect[];
+} & mongoose.Document;
+export type IGlobalEffects = IEffect;
+export type IItemCounters = {
+	name: string;
+	seq: number;
+} & mongoose.Document;
+const itemCountersSchema = new mongoose.Schema<IItemCounters>({
+	name: { type: String, required: true, unique: true, index: true },
+	seq: { type: Number, required: true, default: 0 },
+});
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export const ItemCounter = mongoose.model<IItemCounters>(
+	"itemCounters",
+	itemCountersSchema,
+);
+
+export async function nextCustomItemIds(
+	count: number,
+	session?: mongoose.ClientSession,
+): Promise<number[]> {
+	if (!Number.isSafeInteger(count) || count < 1) {
+		throw new RangeError(
+			"Custom item ID count must be a positive integer.",
+		);
+	}
+
+	const counter = await ItemCounter.findOneAndUpdate(
+		{ name: "customizableItemId" },
+		{ $inc: { seq: count } },
+		{
+			new: true,
+			upsert: true,
+			...(session && { session }),
+		},
+	);
+	if (!counter || !Number.isSafeInteger(counter.seq)) {
+		throw new Error("Failed to allocate customizable item IDs.");
+	}
+
+	const firstId = counter.seq - count + 1;
+	if (!Number.isSafeInteger(firstId)) {
+		throw new RangeError(
+			"Custom item ID sequence exceeded safe integers.",
+		);
+	}
+
+	return Array.from(
+		{ length: count },
+		(_, index) => firstId + index,
+	);
+}
+
+export async function nextCustomItemId(
+	session?: mongoose.ClientSession,
+): Promise<number> {
+	const [id] = await nextCustomItemIds(1, session);
+	if (id === undefined) {
+		throw new Error("Failed to allocate a customizable item ID.");
+	}
+
+	return id;
+}
+
+export type ICustomizableItems = {
+	name: string;
+	customId: number;
+	origin?: string;
+	originTime: Date;
+	lastUsed?: Date;
+	data: Map<string, number>;
+} & mongoose.Document;
+export type IUserItems = {
+	userId: string;
+	basicItems: Map<string, number>;
+	basicItemLastUsed: Map<string, Date>;
+	customizableItems: ICustomizableItems[];
+} & mongoose.Document;
+
+const isEffectValue = (value: unknown): value is number | string =>
+	typeof value === "string" ||
+	(typeof value === "number" && Number.isFinite(value));
+const isEffectCategory = (input: unknown): input is EffectCategory =>
+	(Object.values(effectCategory) as unknown[]).includes(input);
+export function isEffect(input: unknown): input is IEffectProps {
+	if (typeof input !== "object" || input === null) {
+		return false;
+	}
+
+	const record = input as Record<string, unknown>;
+
+	return !(
+		!isEffectCategory(record.category) ||
+		typeof record.type !== "string" ||
+		!isEffectValue(record.value) ||
+		(record.startTime !== undefined &&
+			record.startTime instanceof Date) ||
+		record.endTime instanceof Date
+	);
+}
+
+export const isEffectLikeArray = (
+	input: unknown,
+): input is IEffectProps[] =>
+	Array.isArray(input) && input.every((item) => isEffect(item));
 
 const ruleSchema = new mongoose.Schema<IRule>({
 	ruleId: String,
@@ -661,6 +793,213 @@ export const CatchRiddles = mongoose.model(
 	"CatchRiddles",
 	catchRiddlesSchema,
 );
+
+const effectSubschema = new mongoose.Schema<IEffect>(
+	{
+		category: {
+			type: String,
+			enum: effectCategory,
+			required: true,
+			index: true,
+		},
+		type: {
+			type: String,
+			required: true,
+		},
+		value: {
+			type: mongoose.Schema.Types.Mixed,
+			required: true,
+			validate: {
+				validator: (value: unknown) =>
+					typeof value === "string" ||
+					(typeof value === "number" &&
+						Number.isFinite(value)),
+				message: "value must be a finite number or a string",
+			},
+		},
+		startTime: Date,
+		endTime: { type: Date, required: true },
+	},
+	{ id: false },
+);
+/* eslint-disable unicorn/no-top-level-side-effects -- makes sense here */
+effectSubschema.virtual("startTimeTemporal").get(function (
+	this: IEffect,
+) {
+	if (this.startTime) {
+		return Temporal.Instant.fromEpochMilliseconds(
+			this.startTime.getTime(),
+		);
+	}
+
+	return undefined;
+});
+effectSubschema.virtual("endTimeTemporal").get(function (
+	this: IEffect,
+) {
+	return Temporal.Instant.fromEpochMilliseconds(
+		this.endTime.getTime(),
+	);
+});
+/* eslint-enable unicorn/no-top-level-side-effects */
+
+const globalEffectsSchema = new mongoose.Schema<IGlobalEffects>(
+	effectSubschema.obj,
+	{
+		id: true,
+	},
+);
+/* eslint-disable unicorn/no-top-level-side-effects -- makes sense here */
+globalEffectsSchema.virtual("startTimeTemporal").get(function (
+	this: IGlobalEffects,
+) {
+	if (this.startTime) {
+		return Temporal.Instant.fromEpochMilliseconds(
+			this.startTime.getTime(),
+		);
+	}
+
+	return undefined;
+});
+globalEffectsSchema.virtual("endTimeTemporal").get(function (
+	this: IGlobalEffects,
+) {
+	return Temporal.Instant.fromEpochMilliseconds(
+		this.endTime.getTime(),
+	);
+});
+/* eslint-enable unicorn/no-top-level-side-effects */
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export const GlobalEffects = mongoose.model(
+	"GlobalEffects",
+	globalEffectsSchema,
+);
+
+const userEffectsSchema = new mongoose.Schema<IUserEffects>({
+	userId: {
+		type: String,
+		required: true,
+		index: true,
+		unique: true,
+	},
+	effects: { required: true, type: [effectSubschema], default: [] },
+});
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export const UserEffects = mongoose.model(
+	"UserEffects",
+	userEffectsSchema,
+);
+
+const serverEffectsSchema = new mongoose.Schema<IServerEffects>({
+	guildId: {
+		type: String,
+		required: true,
+		index: true,
+		unique: true,
+	},
+	effects: { required: true, type: [effectSubschema], default: [] },
+});
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export const ServerEffects = mongoose.model(
+	"ServerEffects",
+	serverEffectsSchema,
+);
+
+const customizableItemSchema =
+	new mongoose.Schema<ICustomizableItems>({
+		name: { type: String, required: true },
+		customId: { type: Number, required: true },
+		origin: { type: String, required: false },
+		originTime: {
+			type: Date,
+			required: true,
+			default(this: ICustomizableItems) {
+				return this._id.getTimestamp();
+			},
+		},
+		lastUsed: { type: Date, required: false },
+		data: {
+			type: Map,
+			of: Number,
+			required: true,
+			default: () => new Map<string, number>(),
+		},
+	});
+const userItemsSchema = new mongoose.Schema<IUserItems>({
+	userId: {
+		type: String,
+		required: true,
+		unique: true,
+		index: true,
+	},
+	basicItems: {
+		type: Map,
+		of: Number,
+		required: true,
+		default: () => new Map<string, number>(),
+	},
+	basicItemLastUsed: {
+		type: Map,
+		of: Date,
+		required: true,
+		default: () => new Map<string, Date>(),
+	},
+	customizableItems: {
+		type: [customizableItemSchema],
+		required: true,
+		default: [],
+	},
+});
+
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export const UserItems = mongoose.model<IUserItems>(
+	"UserItems",
+	userItemsSchema,
+);
+
+export async function backfillCustomItemIds(): Promise<void> {
+	const inventories = UserItems.find({
+		customizableItems: {
+			$elemMatch: { customId: { $exists: false } },
+		},
+	}).cursor();
+
+	for await (const inventory of inventories) {
+		const missingIds = inventory.customizableItems.filter(
+			(item) => !Number.isSafeInteger(item.customId),
+		);
+		if (missingIds.length === 0) continue;
+
+		const ids = await nextCustomItemIds(missingIds.length);
+		await Promise.all(
+			missingIds.map(async (item, index) => {
+				const customId = ids[index];
+				if (customId === undefined) {
+					throw new Error(
+						"Failed to allocate a customizable item ID during backfill.",
+					);
+				}
+
+				await UserItems.updateOne(
+					{
+						_id: inventory._id,
+						customizableItems: {
+							$elemMatch: {
+								_id: item._id,
+								customId: { $exists: false },
+							},
+						},
+					},
+					{
+						$set: {
+							"customizableItems.$.customId": customId,
+						},
+					},
+				);
+			}),
+		);
+	}
+}
 
 // Ensure indexes are created in MongoDB
 /* yeah no we dont need this

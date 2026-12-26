@@ -6,10 +6,15 @@ import type {
 import {
 	HorseConfig,
 	UserHorses,
+	UserItems,
 	MessageCache,
 	type IUserHorses,
 	Settings,
 	type HorsesSpawnPingSetting,
+	UserEffects,
+	GlobalEffects,
+	ServerEffects,
+	type IEffect,
 } from "../models.js";
 import stringSimilarity from "../helpers/similarity-helper.js";
 import { config } from "../config.js";
@@ -23,10 +28,65 @@ import devLog from "../helpers/dev-log.js";
 import { createHorseCatch } from "../helpers/horse-catch-helper.js";
 import queueMessage from "../helpers/message-queue.js";
 import type { HorseData } from "../../types.js";
-import { randItem } from "../helpers/random-helpers.js";
+import {
+	commonPresent,
+	getItemEmojiText,
+	legendaryPresent,
+	rarePresent,
+} from "../../data/items.js";
+import { randInt, randItem } from "../helpers/random-helpers.js";
 import { recordUserStatsAndNotify } from "../helpers/user-stats.js";
 
 const HORSE_VALUES = castAsHorseData(rawHorseValues);
+
+type SpawnPresentItem = typeof commonPresent;
+
+function rollSpawnPresent(): SpawnPresentItem | undefined {
+	const roll = randInt(1, 100);
+	return roll === 1
+		? legendaryPresent
+		: roll <= 6
+			? rarePresent
+			: roll <= 26
+				? commonPresent
+				: undefined;
+}
+
+async function awardSpawnPresent(
+	userId: string,
+): Promise<{ name: string; emoji: string } | undefined> {
+	const present = rollSpawnPresent();
+	if (!present) return undefined;
+
+	await UserItems.findOneAndUpdate(
+		{ userId },
+		{
+			$inc: {
+				[`basicItems.${present.config.slug}`]: 1,
+			},
+		},
+		{ upsert: true, setDefaultsOnInsert: true },
+	);
+
+	let emoji = "";
+	try {
+		emoji = await getItemEmojiText(present.config.slug);
+	} catch (error: unknown) {
+		console.error(
+			"Failed to resolve the spawned present emoji:",
+			error,
+		);
+	}
+
+	return { name: present.config.name, emoji };
+}
+
+async function awardPresentForSpawn(
+	userId: string,
+	wasHorseSpawned: boolean,
+): Promise<{ name: string; emoji: string } | undefined> {
+	return wasHorseSpawned ? awardSpawnPresent(userId) : undefined;
+}
 
 function rollHorseCoinReward(): number {
 	const minDrop = config.COIN_DROP_MIN ?? config.COIN_DROP_SIZE;
@@ -95,10 +155,45 @@ const rareFlavorText = [
 ];
 const flavorTextChance = 0.01;
 
+const spawnEffectTypeRegex = /^(?<operation>[*+=])(?<target>\w+)$/iv;
+
+function applySpawnEffects(
+	effects: IEffect[],
+	chance: number,
+	slug: string,
+) {
+	let chanceSet: undefined | number;
+	let chanceAdd = 0;
+	let chanceMultiply = 1;
+	for (const { type, value } of effects) {
+		if (typeof value === "string") continue;
+		const groups = spawnEffectTypeRegex.exec(type)?.groups;
+		if (!groups) continue;
+		const { operation, target } = groups;
+		if (
+			!operation ||
+			!target ||
+			(target !== slug && target !== "all")
+		) {
+			continue;
+		}
+
+		// eslint-disable-next-line unicorn/prefer-switch
+		if (operation === "+") chanceAdd += value;
+		else if (operation === "*") chanceMultiply *= value;
+		else if (operation === "=") chanceSet = value;
+	}
+
+	const adjustedChance = chance * chanceMultiply;
+	const finalChance = adjustedChance + chanceAdd;
+	return chanceSet ?? finalChance;
+}
+
 // Rolls all horses with given spawn parameters.
 function rollHorseSpawns(
 	spawnCoefficient: number,
 	antiinflator: number,
+	effects: IEffect[] = [],
 ): {
 	spawnedCounts: Record<string, number>;
 	spawnedHorses: HorseData;
@@ -111,12 +206,13 @@ function rollHorseSpawns(
 	for (const [slug, data] of Object.entries(HORSE_VALUES)) {
 		if (data.spawn === false) continue;
 
-		const chance = Math.max(
+		const baseChance = Math.max(
 			1,
 			Math.floor(data.rarity * spawnCoefficient * antiinflator),
 		);
+		const chance = applySpawnEffects(effects, baseChance, slug);
 
-		if (Math.floor(Math.random() * chance) !== 0) {
+		if (chance <= 0 || Math.floor(Math.random() * chance) !== 0) {
 			continue;
 		}
 
@@ -189,10 +285,10 @@ async function applySpawnInventory(
 	const update: Record<string, unknown> = {
 		$inc: inc,
 		$setOnInsert: { userId },
+		...(firstSpawnedSlug && {
+			$set: { lastHorse: firstSpawnedSlug },
+		}),
 	};
-	if (firstSpawnedSlug) {
-		update.$set = { lastHorse: firstSpawnedSlug };
-	}
 
 	const inventory = await UserHorses.findOneAndUpdate(
 		{ userId },
@@ -202,20 +298,21 @@ async function applySpawnInventory(
 
 	if (!inventory) return null;
 	const spawnedEntries = Object.entries(spawnedCounts);
+	let totalSpawns = 0;
+	let totalSpawnsValue = 0;
+	for (const [slug, count] of spawnedEntries) {
+		totalSpawns += count;
+		const horseValue = HORSE_VALUES[slug]?.value ?? 0;
+		const spawnValue = horseValue * count;
+		totalSpawnsValue += spawnValue;
+	}
+
 	await recordUserStatsAndNotify(
 		userId,
 		{
 			increments: {
-				"spawns.totalSpawns": spawnedEntries.reduce(
-					(total, [, count]) => total + count,
-					0,
-				),
-				"spawns.totalSpawnsValue": spawnedEntries.reduce(
-					(total, [slug, count]) =>
-						total +
-						(HORSE_VALUES[slug]?.value ?? 0) * count,
-					0,
-				),
+				"spawns.totalSpawns": totalSpawns,
+				"spawns.totalSpawnsValue": totalSpawnsValue,
 			},
 			maxima: {
 				"spawns.highestValueSpawn": Math.max(
@@ -234,6 +331,7 @@ type SpawnMessageOptions = {
 	pingSetting: HorsesSpawnPingSetting;
 	coinDropSize: number | undefined;
 	newHorseSlugs: string[] | undefined;
+	present?: { name: string; emoji: string } | undefined;
 };
 
 function shouldPingForHorse(
@@ -258,6 +356,7 @@ function sendSpawnMessages(
 		pingSetting,
 		coinDropSize,
 		newHorseSlugs = [],
+		present,
 	}: SpawnMessageOptions,
 ): void {
 	const newlyAddedHorseSet = new Set(newHorseSlugs);
@@ -319,7 +418,7 @@ function sendSpawnMessages(
 		}
 	}
 
-	if (typeof coinDropSize === "number") {
+	if (coinDropSize !== undefined) {
 		const shouldPing = Object.values(spawnedHorses).some((data) =>
 			shouldPingForHorse(pingSetting, data),
 		);
@@ -337,9 +436,23 @@ function sendSpawnMessages(
 			);
 		});
 	}
+
+	if (present) {
+		queueMessage({
+			channel,
+			content: `Gustobot Santa has also gifted you a ${present.emoji}${present.name}!`,
+			priority: 2,
+			allowedMentions: { parse: [] },
+		}).catch((error: unknown) => {
+			console.error(
+				"QueueMessage error while sending present gift:",
+				error,
+			);
+		});
+	}
 }
 
-async function cacheAndCheckMessage(
+async function shouldProcessHorseSpawn(
 	message: Message,
 ): Promise<boolean> {
 	if (!message.guild) return false;
@@ -442,11 +555,13 @@ async function forceSpawnHorse(
 				channel,
 			)
 		: null;
+	const present = await awardPresentForSpawn(userId, anySpawned);
 
 	sendSpawnMessages(userId, channel, remainingSpawn.spawnedHorses, {
 		pingSetting: horsesSpawnPing,
 		coinDropSize: result?.coinDropSize,
 		newHorseSlugs: result?.newHorseSlugs,
+		present,
 	});
 
 	if (result?.inventory) {
@@ -475,6 +590,7 @@ async function forceSpawnHorse(
 // Main handler: Opt-in, debounce, enabled checks.
 async function handleHorseSpawn(message: Message) {
 	if (!message.guild) return;
+	const now = Temporal.Now.instant();
 	const hConfig = await HorseConfig.findOne({
 		guildId: message.guild.id,
 	});
@@ -493,8 +609,6 @@ async function handleHorseSpawn(message: Message) {
 		{ horsesOptIn: 1, horsesSpawnPing: 1, autoRelease: 1 },
 	).lean();
 	const isHorsesOptIn = settings?.horsesOptIn ?? true;
-	const horsesSpawnPing = settings?.horsesSpawnPing ?? "never";
-	const isAutoRelease = settings?.autoRelease ?? true;
 
 	if (!isHorsesOptIn) {
 		console.log(
@@ -503,8 +617,27 @@ async function handleHorseSpawn(message: Message) {
 		return;
 	}
 
-	if (!(await cacheAndCheckMessage(message))) return;
+	if (!(await shouldProcessHorseSpawn(message))) return;
 
+	const horsesSpawnPing = settings?.horsesSpawnPing ?? "never";
+	const isAutoRelease = settings?.autoRelease ?? true;
+	const userEffects = await UserEffects.findOne({
+		userId: message.author.id,
+	});
+	const globalEffects = await GlobalEffects.find({});
+	const serverEffects = await ServerEffects.findOne({
+		guildId: message.guild.id,
+	});
+	const allEffects = [
+		...(userEffects?.effects ?? []),
+		...globalEffects,
+		...(serverEffects?.effects ?? []),
+	];
+	const effects: IEffect[] = allEffects.filter(
+		(effect) =>
+			Temporal.Instant.compare(effect.endTimeTemporal, now) >=
+				0 && effect.category === "spawns",
+	);
 	const targetChannel = await message.guild.channels
 		.fetch(hConfig.channelId)
 		.catch(() => message.channel);
@@ -513,6 +646,7 @@ async function handleHorseSpawn(message: Message) {
 		rollHorseSpawns(
 			config.SPAWN_COEFFICIENT,
 			config.ANTIINFLATOR,
+			effects,
 		);
 
 	for (const data of Object.values(spawnedHorses)) {
@@ -539,6 +673,10 @@ async function handleHorseSpawn(message: Message) {
 				castedChannel,
 			)
 		: null;
+	const present = await awardPresentForSpawn(
+		message.author.id,
+		anySpawned,
+	);
 
 	sendSpawnMessages(
 		message.author.id,
@@ -548,6 +686,7 @@ async function handleHorseSpawn(message: Message) {
 			pingSetting: horsesSpawnPing,
 			coinDropSize: result?.coinDropSize,
 			newHorseSlugs: result?.newHorseSlugs,
+			present,
 		},
 	);
 

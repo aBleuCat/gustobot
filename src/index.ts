@@ -22,6 +22,7 @@ import {
 	InteractionContextType,
 } from "discord.js";
 import mongoose from "mongoose";
+import { backfillCustomItemIds } from "./lib/models.js";
 // Types
 import type { Command } from "./types.js";
 // Handlers
@@ -43,6 +44,8 @@ import devLog, { initDevLog } from "./lib/helpers/dev-log.js";
 import { immutConfig } from "./lib/config.js";
 import initOrbital from "./lib/helpers/orbital-master.js";
 import { startPresenceRotation } from "./lib/tasks/presence-rotation.js";
+import { startEffectCleanupTask } from "./lib/tasks/effect-cleanup.js";
+import { registerEmojiHelper } from "./lib/helpers/emoji-helpers.js";
 
 dotenv.config();
 
@@ -387,6 +390,7 @@ client.once(Events.ClientReady, () => {
 		}
 
 		void initOrbital(client);
+		await registerEmojiHelper(client);
 	})();
 });
 
@@ -420,12 +424,14 @@ try {
 		serverSelectionTimeoutMS: 30 * immutConfig.SECOND_MS, // Give it 30 seconds to find the server
 	});
 	console.log("db connected");
+	await backfillCustomItemIds();
 
 	// Only start DB-dependent tasks after connection is established
 	registerMessageHandler(client);
 	startRoleReverter(client);
 	startHorseLeaderboardStatsTask();
 	startDailyStatsArchiveTask();
+	startEffectCleanupTask();
 	await client.login(envToken);
 } catch (error: unknown) {
 	throw new Error(
