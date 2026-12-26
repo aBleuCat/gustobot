@@ -22,6 +22,7 @@ import {
 	InteractionContextType,
 } from "discord.js";
 import mongoose from "mongoose";
+import { backfillCustomItemIds } from "./lib/models.js";
 // Types
 import type { Command } from "./types.js";
 // Handlers
@@ -423,6 +424,7 @@ try {
 		serverSelectionTimeoutMS: 30 * immutConfig.SECOND_MS, // Give it 30 seconds to find the server
 	});
 	console.log("db connected");
+	await backfillCustomItemIds();
 
 	// Only start DB-dependent tasks after connection is established
 	registerMessageHandler(client);

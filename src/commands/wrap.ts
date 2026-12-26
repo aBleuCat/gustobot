@@ -17,8 +17,12 @@ import {
 	type ModalSubmitInteraction,
 	type StringSelectMenuInteraction,
 } from "discord.js";
-import { gift, itemName } from "../data/items.js";
-import { UserHorses, UserItems } from "../lib/models.js";
+import { getItemEmojiText, gift, itemName } from "../data/items.js";
+import {
+	nextCustomItemId,
+	UserHorses,
+	UserItems,
+} from "../lib/models.js";
 import { horseName } from "../lib/helpers/horse-funcs.js";
 import { immutConfig } from "../lib/config.js";
 
@@ -26,7 +30,6 @@ type WrapOption = {
 	slug: string;
 	label: string;
 	description: string;
-	value: string;
 };
 type InventorySelection = {
 	horseOptions: WrapOption[];
@@ -57,26 +60,28 @@ function chunkOptions(options: WrapOption[]): WrapOption[][] {
 	return pages.length > 0 ? pages : [[]];
 }
 
-function makeInventoryOptions(
+async function makeInventoryOptions(
 	inventory: Map<string, number>,
-	nameFor: (slug: string) => string,
-): WrapOption[] {
-	const options = [...inventory]
-		.filter(
-			([, count]) => Number.isSafeInteger(count) && count > 0,
-		)
-		.map(([slug, count]) => ({
-			slug,
-			label: nameFor(slug).slice(0, 100),
-			description: `You have ${count}`.slice(0, 100),
-			value: "",
-		}))
-		.toSorted((left, right) =>
-			left.label.localeCompare(right.label),
-		);
-	for (const [index, option] of options.entries()) {
-		option.value = String(index);
-	}
+	nameFor: (slug: string) => string | Promise<string>,
+): Promise<WrapOption[]> {
+	const options = await Promise.all(
+		[...inventory]
+			.filter(
+				([, count]) =>
+					Number.isSafeInteger(count) && count > 0,
+			)
+			.map(async ([slug, count]) => {
+				const label = await nameFor(slug);
+				return {
+					slug,
+					label: label.slice(0, 100),
+					description: `You have ${count}`.slice(0, 100),
+				};
+			}),
+	);
+	options.sort((left, right) =>
+		left.label.localeCompare(right.label),
+	);
 
 	return options;
 }
@@ -105,10 +110,10 @@ function buildSelectRow(
 		});
 	} else {
 		menu.addOptions(
-			...options.map((option) => ({
+			...options.map((option, index) => ({
 				label: option.label,
 				description: option.description,
-				value: option.value,
+				value: String(index),
 				default: option.slug === selectedSlug,
 			})),
 		);
@@ -120,9 +125,12 @@ function buildSelectRow(
 }
 
 function buildPanel(state: InventorySelection): ContainerBuilder {
+	const itemLabel = (slug: string) =>
+		state.itemOptions.find((option) => option.slug === slug)
+			?.label ?? itemName(slug);
 	const summary = [
 		`**Selected horse:** ${state.selectedHorse ? horseName(state.selectedHorse) : "None"}`,
-		`**Selected item:** ${state.selectedItem ? itemName(state.selectedItem) : "None"}`,
+		`**Selected item:** ${state.selectedItem ? itemLabel(state.selectedItem) : "None"}`,
 		"",
 		"## Gift contents",
 		"**Horses**",
@@ -134,7 +142,7 @@ function buildPanel(state: InventorySelection): ContainerBuilder {
 		"**Basic items**",
 		...Array.from(
 			state.items,
-			([slug, quantity]) => `${quantity} ${itemName(slug)}`,
+			([slug, quantity]) => `${quantity}x ${itemLabel(slug)}`,
 		),
 		...(state.items.size === 0 ? ["None"] : []),
 	];
@@ -291,6 +299,17 @@ async function createGift(
 	horses: Map<string, number>,
 	items: Map<string, number>,
 ): Promise<void> {
+	const itemEmojiPrefixes = new Map(
+		await Promise.all(
+			items
+				.keys()
+				.toArray()
+				.map(
+					async (slug) =>
+						[slug, await getItemEmojiText(slug)] as const,
+				),
+		),
+	);
 	const session = await mongoose.startSession();
 	try {
 		await session.withTransaction(async () => {
@@ -319,8 +338,9 @@ async function createGift(
 					(itemInventory?.basicItems.get(slug) ?? 0) <
 					quantity
 				) {
+					const emoji = itemEmojiPrefixes.get(slug) ?? "";
 					throw new Error(
-						`You no longer have ${quantity} ${itemName(slug)}.`,
+						`You no longer have ${quantity} ${emoji}${itemName(slug)}.`,
 					);
 				}
 			}
@@ -363,6 +383,8 @@ async function createGift(
 
 			const wrappedGift = {
 				name: gift.config.slug,
+				customId: await nextCustomItemId(session),
+				originTime: new Date(),
 				data: giftContents,
 			};
 			const result = await UserItems.updateOne(
@@ -419,8 +441,12 @@ async function addSelectedInventory(
 		(inventory.get(selectedSlug) ?? 0) -
 		(contents.get(selectedSlug) ?? 0);
 	if (remaining < 1) {
+		const itemEmoji =
+			category === "item"
+				? await getItemEmojiText(selectedSlug)
+				: "";
 		await interaction.reply({
-			content: `You have no more ${category === "horse" ? horseName(selectedSlug) : itemName(selectedSlug)} available to add.`,
+			content: `You have no more ${itemEmoji}${category === "horse" ? horseName(selectedSlug) : itemName(selectedSlug)} available to add.`,
 			flags: [MessageFlags.Ephemeral],
 		});
 		return;
@@ -429,7 +455,7 @@ async function addSelectedInventory(
 	const name =
 		category === "horse"
 			? horseName(selectedSlug)
-			: itemName(selectedSlug);
+			: `${await getItemEmojiText(selectedSlug)}${itemName(selectedSlug)}`;
 	const submission = await requestQuantity(
 		interaction,
 		name,
@@ -474,10 +500,31 @@ const wrapCommand = {
 		interaction: ChatInputCommandInteraction,
 	): Promise<void> {
 		const userId = interaction.user.id;
-		const [horseInventory, itemInventory] = await Promise.all([
+		await interaction.reply({
+			components: [statusPanel("Loading your inventory…")],
+			flags: [
+				MessageFlags.Ephemeral,
+				MessageFlags.IsComponentsV2,
+			],
+			allowedMentions: { parse: [] },
+		});
+		const inventories = await Promise.all([
 			UserHorses.findOne({ userId }),
 			UserItems.findOne({ userId }),
-		]);
+		]).catch(async (error: unknown) => {
+			console.error("Failed to load wrap inventory:", error);
+			await interaction.editReply({
+				components: [
+					statusPanel(
+						"Could not load your inventory. Please try again.",
+					),
+				],
+			});
+			return undefined;
+		});
+		if (!inventories) return;
+		const [horseInventory, itemInventory] = inventories;
+
 		const horses = new Map(
 			[...(horseInventory?.horses ?? [])].filter(
 				([, count]) =>
@@ -491,19 +538,37 @@ const wrapCommand = {
 			),
 		);
 		if (horses.size === 0 && basicItems.size === 0) {
-			await interaction.reply({
-				content:
-					"You need at least one horse or basic item to wrap a gift.",
-				flags: [MessageFlags.Ephemeral],
+			await interaction.editReply({
+				components: [
+					statusPanel(
+						"You need at least one horse or basic item to wrap a gift.",
+					),
+				],
 			});
 			return;
 		}
 
-		const horseOptions = makeInventoryOptions(horses, horseName);
-		const itemOptions = makeInventoryOptions(
-			basicItems,
-			itemName,
-		);
+		const options = await Promise.all([
+			makeInventoryOptions(horses, horseName),
+			makeInventoryOptions(
+				basicItems,
+				async (slug) =>
+					`${await getItemEmojiText(slug)}${itemName(slug)}`,
+			),
+		]).catch(async (error: unknown) => {
+			console.error("Failed to prepare wrap options:", error);
+			await interaction.editReply({
+				components: [
+					statusPanel(
+						"Could not prepare your inventory. Please try again.",
+					),
+				],
+			});
+			return undefined;
+		});
+		if (!options) return;
+		const [horseOptions, itemOptions] = options;
+
 		const state: InventorySelection = {
 			horseOptions,
 			itemOptions,
@@ -517,12 +582,8 @@ const wrapCommand = {
 			items: new Map(),
 		};
 
-		await interaction.reply({
+		await interaction.editReply({
 			components: [buildPanel(state)],
-			flags: [
-				MessageFlags.Ephemeral,
-				MessageFlags.IsComponentsV2,
-			],
 		});
 		const message = await interaction.fetchReply();
 		const collector = message.createMessageComponentCollector({

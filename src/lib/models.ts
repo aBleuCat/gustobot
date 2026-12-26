@@ -235,8 +235,72 @@ export type IServerEffects = {
 	effects: IEffect[];
 } & mongoose.Document;
 export type IGlobalEffects = IEffect;
+export type IItemCounters = {
+	name: string;
+	seq: number;
+} & mongoose.Document;
+const itemCountersSchema = new mongoose.Schema<IItemCounters>({
+	name: { type: String, required: true, unique: true, index: true },
+	seq: { type: Number, required: true, default: 0 },
+});
+// eslint-disable-next-line @typescript-eslint/naming-convention
+export const ItemCounter = mongoose.model<IItemCounters>(
+	"itemCounters",
+	itemCountersSchema,
+);
+
+export async function nextCustomItemIds(
+	count: number,
+	session?: mongoose.ClientSession,
+): Promise<number[]> {
+	if (!Number.isSafeInteger(count) || count < 1) {
+		throw new RangeError(
+			"Custom item ID count must be a positive integer.",
+		);
+	}
+
+	const counter = await ItemCounter.findOneAndUpdate(
+		{ name: "customizableItemId" },
+		{ $inc: { seq: count } },
+		{
+			new: true,
+			upsert: true,
+			...(session && { session }),
+		},
+	);
+	if (!counter || !Number.isSafeInteger(counter.seq)) {
+		throw new Error("Failed to allocate customizable item IDs.");
+	}
+
+	const firstId = counter.seq - count + 1;
+	if (!Number.isSafeInteger(firstId)) {
+		throw new RangeError(
+			"Custom item ID sequence exceeded safe integers.",
+		);
+	}
+
+	return Array.from(
+		{ length: count },
+		(_, index) => firstId + index,
+	);
+}
+
+export async function nextCustomItemId(
+	session?: mongoose.ClientSession,
+): Promise<number> {
+	const [id] = await nextCustomItemIds(1, session);
+	if (id === undefined) {
+		throw new Error("Failed to allocate a customizable item ID.");
+	}
+
+	return id;
+}
+
 export type ICustomizableItems = {
 	name: string;
+	customId: number;
+	origin?: string;
+	originTime: Date;
 	lastUsed?: Date;
 	data: Map<string, number>;
 } & mongoose.Document;
@@ -817,6 +881,15 @@ export const ServerEffects = mongoose.model(
 const customizableItemSchema =
 	new mongoose.Schema<ICustomizableItems>({
 		name: { type: String, required: true },
+		customId: { type: Number, required: true },
+		origin: { type: String, required: false },
+		originTime: {
+			type: Date,
+			required: true,
+			default(this: ICustomizableItems) {
+				return this._id.getTimestamp();
+			},
+		},
 		lastUsed: { type: Date, required: false },
 		data: {
 			type: Map,
@@ -856,6 +929,50 @@ export const UserItems = mongoose.model<IUserItems>(
 	"UserItems",
 	userItemsSchema,
 );
+
+export async function backfillCustomItemIds(): Promise<void> {
+	const inventories = UserItems.find({
+		customizableItems: {
+			$elemMatch: { customId: { $exists: false } },
+		},
+	}).cursor();
+
+	for await (const inventory of inventories) {
+		const missingIds = inventory.customizableItems.filter(
+			(item) => !Number.isSafeInteger(item.customId),
+		);
+		if (missingIds.length === 0) continue;
+
+		const ids = await nextCustomItemIds(missingIds.length);
+		await Promise.all(
+			missingIds.map(async (item, index) => {
+				const customId = ids[index];
+				if (customId === undefined) {
+					throw new Error(
+						"Failed to allocate a customizable item ID during backfill.",
+					);
+				}
+
+				await UserItems.updateOne(
+					{
+						_id: inventory._id,
+						customizableItems: {
+							$elemMatch: {
+								_id: item._id,
+								customId: { $exists: false },
+							},
+						},
+					},
+					{
+						$set: {
+							"customizableItems.$.customId": customId,
+						},
+					},
+				);
+			}),
+		);
+	}
+}
 
 // Ensure indexes are created in MongoDB
 /* yeah no we dont need this

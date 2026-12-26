@@ -3,26 +3,33 @@ import {
 	ButtonBuilder,
 	ButtonStyle,
 	ComponentType,
+	ContainerBuilder,
 	MessageFlags,
+	TextDisplayBuilder,
 	type ButtonInteraction,
 	type ChatInputCommandInteraction,
 } from "discord.js";
 import mongoose from "mongoose";
 import {
 	allItems,
+	getItemEmojiText,
 	type ItemCheckInput,
 	type ItemEffectInput,
 } from "../../data/items.js";
-import { getEmoji } from "../../lib/helpers/emoji-helpers.js";
-import { UserItems } from "../../lib/models.js";
+import { UserItems, type IUserItems } from "../../lib/models.js";
 
 type RegisteredItem = (typeof allItems)[keyof typeof allItems];
 type ItemInput = Record<ItemCheckInput | ItemEffectInput, unknown>;
 type BackFunction = (
 	interaction: ChatInputCommandInteraction,
 ) => void | Promise<void>;
+type ItemUseOptions = {
+	isComponentsV2?: boolean;
+	isEphemeral?: boolean;
+};
 type CustomizableItem = {
 	name: string;
+	customId: number;
 	lastUsed?: Date;
 	data: Map<string, number>;
 };
@@ -55,23 +62,13 @@ async function resolveItemTarget(
 	  }
 > {
 	const inventory = await UserItems.findOne({ userId });
-	let item: RegisteredItem | undefined;
-	let itemId: mongoose.Types.ObjectId | undefined;
-	let customItem: CustomizableItem | undefined;
+	const resolvedTarget = resolveItemDefinition(
+		inventory ?? undefined,
+		target,
+	);
+	if (typeof resolvedTarget === "string") return resolvedTarget;
 
-	if (target instanceof mongoose.Types.ObjectId) {
-		itemId = target;
-		customItem = inventory?.customizableItems.find((candidate) =>
-			candidate._id.equals(target),
-		);
-		if (!customItem) {
-			return "That customizable item is no longer in your inventory.";
-		}
-
-		item = findRegisteredItem(customItem.name);
-	} else {
-		item = findRegisteredItem(target);
-	}
+	const { item, itemId, customItem } = resolvedTarget;
 
 	if (!item) {
 		return "That item is not registered or its customizable item definition could not be found.";
@@ -92,7 +89,7 @@ async function resolveItemTarget(
 			).length ?? 0)
 		: (inventory?.basicItems.get(itemConfig.slug) ?? 0);
 	if (count === 0) {
-		return `You do not have any ${itemConfig.name} to use.`;
+		return `You do not have any ${await getItemEmojiText(itemConfig.slug)}${itemConfig.name} to use.`;
 	}
 
 	const lastUsed =
@@ -107,16 +104,77 @@ async function resolveItemTarget(
 	};
 }
 
+function resolveItemDefinition(
+	inventory: IUserItems | undefined,
+	target: string | mongoose.Types.ObjectId,
+):
+	| string
+	| {
+			item: RegisteredItem | undefined;
+			itemId?: mongoose.Types.ObjectId;
+			customItem?: CustomizableItem;
+	  } {
+	if (!(target instanceof mongoose.Types.ObjectId)) {
+		return { item: findRegisteredItem(target) };
+	}
+
+	const customItem = inventory?.customizableItems.find(
+		(candidate) => candidate._id.equals(target),
+	);
+	if (!customItem) {
+		return "That customizable item is no longer in your inventory.";
+	}
+
+	return {
+		item: findRegisteredItem(customItem.name),
+		itemId: target,
+		customItem,
+	};
+}
+
 async function reply(
 	interaction: ChatInputCommandInteraction,
 	content: string,
+	isComponentsV2: boolean,
+	isEphemeral: boolean,
 ): Promise<void> {
+	if (isComponentsV2) {
+		const options = {
+			components: [
+				new ContainerBuilder().addTextDisplayComponents(
+					new TextDisplayBuilder().setContent(content),
+				),
+			],
+			allowedMentions: { parse: [] },
+		};
+		if (interaction.deferred || interaction.replied) {
+			await interaction.editReply(options);
+		} else if (isEphemeral) {
+			await interaction.reply({
+				...options,
+				flags: [
+					MessageFlags.Ephemeral,
+					MessageFlags.IsComponentsV2,
+				],
+			});
+		} else {
+			await interaction.reply({
+				...options,
+				flags: [MessageFlags.IsComponentsV2],
+			});
+		}
+
+		return;
+	}
+
 	if (interaction.deferred || interaction.replied) {
 		await interaction.editReply({ content, components: [] });
 	} else {
 		await interaction.reply({
 			content,
-			flags: [MessageFlags.Ephemeral],
+			...(isEphemeral && {
+				flags: [MessageFlags.Ephemeral],
+			}),
 		});
 	}
 }
@@ -126,16 +184,17 @@ async function confirmationText(
 	count: number,
 	customItem?: {
 		name: string;
+		customId: number;
 		data: Map<string, number>;
 	},
 ): Promise<string> {
 	const { config: itemConfig } = item;
-	const discordEmoji = itemConfig.emojiName
-		? await getEmoji(itemConfig.emojiName)
-		: "";
-	const emoji = discordEmoji ? `${discordEmoji.toString()} ` : "";
+	const emoji = await getItemEmojiText(itemConfig.slug);
+	const itemName = customItem
+		? `${itemConfig.name} (#${customItem.customId.toString(16)})`
+		: itemConfig.name;
 	const lines = [
-		`Are you sure you want to use ${emoji} **${itemConfig.name}**?`,
+		`Are you sure you want to use ${emoji} **${itemName}**?`,
 		`*${itemConfig.description}*`,
 		`You have ${count} of this item.`,
 		...(itemConfig.consumable
@@ -146,7 +205,7 @@ async function confirmationText(
 	if (customItem) {
 		for (const prop of itemConfig.visibleProps(customItem.data)) {
 			lines.push(
-				`- ${itemConfig.customDataKeyName(prop)}: ${customItem.data.get(prop) ?? "—"}`,
+				`- ${itemConfig.customDataKeyName?.(prop) ?? prop}: ${customItem.data.get(prop) ?? "—"}`,
 			);
 		}
 	}
@@ -170,11 +229,19 @@ export async function confirmAndUseItem(
 	interaction: ChatInputCommandInteraction,
 	target: string | mongoose.Types.ObjectId,
 	goBack?: BackFunction,
+	options: ItemUseOptions = {},
 ): Promise<void> {
+	const isComponentsV2 = options.isComponentsV2 ?? false;
+	const isEphemeral = options.isEphemeral ?? true;
 	const userId = interaction.user.id;
 	const itemContext = await resolveItemTarget(userId, target);
 	if (typeof itemContext === "string") {
-		await reply(interaction, itemContext);
+		await reply(
+			interaction,
+			itemContext,
+			isComponentsV2,
+			isEphemeral,
+		);
 		return;
 	}
 
@@ -183,6 +250,7 @@ export async function confirmAndUseItem(
 
 	const itemInput: ItemInput = {
 		userId,
+		guildId: interaction.guildId,
 		customData: customItem
 			? itemDataToRecord(customItem.data)
 			: {},
@@ -193,7 +261,12 @@ export async function confirmAndUseItem(
 
 	const usable = await item.isUsable(itemInput);
 	if (!usable.value) {
-		await reply(interaction, usable.reason);
+		await reply(
+			interaction,
+			usable.reason,
+			isComponentsV2,
+			isEphemeral,
+		);
 		return;
 	}
 
@@ -209,13 +282,40 @@ export async function confirmAndUseItem(
 	);
 	const content = await confirmationText(item, count, customItem);
 
-	if (interaction.deferred || interaction.replied) {
+	if (isComponentsV2) {
+		const messageOptions = {
+			components: [
+				new ContainerBuilder()
+					.addTextDisplayComponents(
+						new TextDisplayBuilder().setContent(content),
+					)
+					.addActionRowComponents(row),
+			],
+			allowedMentions: { parse: [] },
+		};
+		if (interaction.deferred || interaction.replied) {
+			await interaction.editReply(messageOptions);
+		} else if (isEphemeral) {
+			await interaction.reply({
+				...messageOptions,
+				flags: [
+					MessageFlags.Ephemeral,
+					MessageFlags.IsComponentsV2,
+				],
+			});
+		} else {
+			await interaction.reply({
+				...messageOptions,
+				flags: [MessageFlags.IsComponentsV2],
+			});
+		}
+	} else if (interaction.deferred || interaction.replied) {
 		await interaction.editReply({ content, components: [row] });
 	} else {
 		await interaction.reply({
 			content,
 			components: [row],
-			flags: [MessageFlags.Ephemeral],
+			flags: isEphemeral ? [MessageFlags.Ephemeral] : [],
 		});
 	}
 
@@ -256,10 +356,12 @@ export async function confirmAndUseItem(
 					if (goBack) {
 						await goBack(interaction);
 					} else {
-						await interaction.editReply({
-							content: "Item use cancelled.",
-							components: [],
-						});
+						await reply(
+							interaction,
+							"Item use cancelled.",
+							isComponentsV2,
+							isEphemeral,
+						);
 					}
 
 					return;
@@ -305,6 +407,7 @@ export async function confirmAndUseItem(
 
 						const currentInput: ItemInput = {
 							userId,
+							guildId: interaction.guildId,
 							customData: currentCustomItem
 								? itemDataToRecord(
 										currentCustomItem.data,
@@ -342,26 +445,31 @@ export async function confirmAndUseItem(
 					});
 				} catch (error: unknown) {
 					console.error("Failed to use item:", error);
-					await interaction.editReply({
-						content:
-							"Item use failed. Please check your inventory before trying again.",
-						components: [],
-					});
+					await reply(
+						interaction,
+						"Item use failed. Please check your inventory before trying again.",
+						isComponentsV2,
+						isEphemeral,
+					);
 					return;
 				} finally {
 					await session.endSession();
 				}
 
 				if (result?.value === "used") {
-					await interaction.editReply({
-						content: result.message,
-						components: [],
-					});
+					await reply(
+						interaction,
+						result.message,
+						isComponentsV2,
+						isEphemeral,
+					);
 				} else if (result?.value === "unusable") {
-					await interaction.editReply({
-						content: result.reason,
-						components: [],
-					});
+					await reply(
+						interaction,
+						result.reason,
+						isComponentsV2,
+						isEphemeral,
+					);
 				} else {
 					throw new Error(
 						"Item use transaction completed without a result.",
@@ -372,35 +480,34 @@ export async function confirmAndUseItem(
 					"Failed to handle item use confirmation:",
 					error,
 				);
-				void interaction
-					.editReply({
-						content:
-							"The item-use action could not be completed. Please try again.",
-						components: [],
-					})
-					.catch((replyError: unknown) => {
-						console.error(
-							"Failed to report the item-use error:",
-							replyError,
-						);
-					});
+				void reply(
+					interaction,
+					"The item-use action could not be completed. Please try again.",
+					isComponentsV2,
+					isEphemeral,
+				).catch((replyError: unknown) => {
+					console.error(
+						"Failed to report the item-use error:",
+						replyError,
+					);
+				});
 			});
 		},
 	);
 
 	collector.on("end", (_, reason) => {
 		if (reason === "time") {
-			void interaction
-				.editReply({
-					content: "The item use confirmation expired.",
-					components: [],
-				})
-				.catch((error: unknown) => {
-					console.error(
-						"Failed to expire item use confirmation:",
-						error,
-					);
-				});
+			void reply(
+				interaction,
+				"The item use confirmation expired.",
+				isComponentsV2,
+				isEphemeral,
+			).catch((error: unknown) => {
+				console.error(
+					"Failed to expire item use confirmation:",
+					error,
+				);
+			});
 		}
 	});
 }

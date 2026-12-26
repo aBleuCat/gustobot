@@ -4,8 +4,8 @@ import {
 	type AutocompleteInteraction,
 	type ChatInputCommandInteraction,
 } from "discord.js";
-import { allItems } from "../../data/items.js";
-import { UserItems } from "../../lib/models.js";
+import { allItems, getItemEmojiText } from "../../data/items.js";
+import { nextCustomItemIds, UserItems } from "../../lib/models.js";
 
 function parseCustomValues(
 	input: string,
@@ -76,6 +76,12 @@ export const data = new SlashCommandSubcommandBuilder()
 			)
 			.setMaxLength(1000)
 			.setRequired(false),
+	)
+	.addBooleanOption((option) =>
+		option
+			.setName("ephemeral")
+			.setDescription("Only show this grant to you")
+			.setRequired(false),
 	);
 
 export async function autocomplete(
@@ -84,20 +90,23 @@ export async function autocomplete(
 	const focused = interaction.options
 		.getFocused()
 		.toLocaleLowerCase();
-	const choices = Object.entries(allItems)
-		.filter(([key, item]) =>
-			[key, item.config.slug, item.config.name].some((value) =>
-				value.toLocaleLowerCase().includes(focused),
-			),
-		)
-		.slice(0, 25)
-		.map(([, item]) => ({
-			name: `${item.config.name}${item.config.customizable ? " (customizable)" : ""}`.slice(
-				0,
-				100,
-			),
-			value: item.config.slug,
-		}));
+	const choices = await Promise.all(
+		Object.entries(allItems)
+			.filter(([key, item]) =>
+				[key, item.config.slug, item.config.name].some(
+					(value) =>
+						value.toLocaleLowerCase().includes(focused),
+				),
+			)
+			.slice(0, 25)
+			.map(async ([, item]) => ({
+				name: `${await getItemEmojiText(item.config.slug)}${item.config.name}${item.config.customizable ? " (customizable)" : ""}`.slice(
+					0,
+					100,
+				),
+				value: item.config.slug,
+			})),
+	);
 
 	await interaction.respond(choices);
 }
@@ -110,6 +119,8 @@ export async function execute(
 	const amount = interaction.options.getInteger("amount", true);
 	const customValuesInput =
 		interaction.options.getString("custom-values");
+	const isEphemeral =
+		interaction.options.getBoolean("ephemeral") ?? true;
 	const item = Object.values(allItems).find(
 		(candidate) => candidate.config.slug === itemSlug,
 	);
@@ -117,37 +128,63 @@ export async function execute(
 	if (!item) {
 		await interaction.reply({
 			content: "That item does not exist.",
-			flags: [MessageFlags.Ephemeral],
+			...(isEphemeral && {
+				flags: [MessageFlags.Ephemeral],
+			}),
 		});
 		return;
 	}
 
+	let customValues: Record<string, number> | undefined;
 	if (item.config.customizable) {
 		if (!customValuesInput) {
 			await interaction.reply({
 				content:
 					"This item is customizable. Provide its values as `field=number`, separated by commas.",
-				flags: [MessageFlags.Ephemeral],
+				...(isEphemeral && {
+					flags: [MessageFlags.Ephemeral],
+				}),
 			});
 			return;
 		}
 
-		const customValues = parseCustomValues(customValuesInput);
-		if (typeof customValues === "string") {
+		const parsedCustomValues =
+			parseCustomValues(customValuesInput);
+		if (typeof parsedCustomValues === "string") {
 			await interaction.reply({
-				content: customValues,
-				flags: [MessageFlags.Ephemeral],
+				content: parsedCustomValues,
+				...(isEphemeral && {
+					flags: [MessageFlags.Ephemeral],
+				}),
 			});
 			return;
 		}
 
-		const customizableItems = Array.from(
-			{ length: amount },
-			() => ({
-				name: item.config.slug,
-				data: { ...customValues },
+		customValues = parsedCustomValues;
+	} else if (customValuesInput) {
+		await interaction.reply({
+			content:
+				"This item is not customizable, so custom values cannot be provided.",
+			...(isEphemeral && {
+				flags: [MessageFlags.Ephemeral],
 			}),
-		);
+		});
+		return;
+	}
+
+	await interaction.deferReply({
+		flags: isEphemeral ? [MessageFlags.Ephemeral] : [],
+	});
+	if (customValues && item.config.customizable) {
+		const originTime = new Date();
+		const customIds = await nextCustomItemIds(amount);
+		const customizableItems = customIds.map((customId) => ({
+			name: item.config.slug,
+			customId,
+			origin: interaction.user.id,
+			originTime,
+			data: { ...customValues },
+		}));
 		await UserItems.updateOne(
 			{ userId: target.id },
 			{
@@ -158,15 +195,6 @@ export async function execute(
 			{ upsert: true, setDefaultsOnInsert: true },
 		);
 	} else {
-		if (customValuesInput) {
-			await interaction.reply({
-				content:
-					"This item is not customizable, so custom values cannot be provided.",
-				flags: [MessageFlags.Ephemeral],
-			});
-			return;
-		}
-
 		await UserItems.updateOne(
 			{ userId: target.id },
 			{ $inc: { [`basicItems.${item.config.slug}`]: amount } },
@@ -174,8 +202,7 @@ export async function execute(
 		);
 	}
 
-	await interaction.reply({
-		content: `Gave ${amount} ${item.config.name}${amount === 1 ? "" : "s"} to <@${target.id}>.`,
-		flags: [MessageFlags.Ephemeral],
+	await interaction.editReply({
+		content: `Gave ${amount} ${await getItemEmojiText(item.config.slug)}${item.config.name}${amount === 1 ? "" : "s"} to <@${target.id}>.`,
 	});
 }

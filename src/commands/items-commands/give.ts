@@ -5,7 +5,11 @@ import {
 	type AutocompleteInteraction,
 	type ChatInputCommandInteraction,
 } from "discord.js";
-import { allItems, itemName } from "../../data/items.js";
+import {
+	allItems,
+	getItemEmojiText,
+	itemName,
+} from "../../data/items.js";
 import { UserItems } from "../../lib/models.js";
 
 const CUSTOM_ITEM_PREFIX = "custom:";
@@ -44,6 +48,12 @@ export const data = new SlashCommandSubcommandBuilder()
 			.setMinValue(1)
 			.setMaxValue(1000)
 			.setRequired(false),
+	)
+	.addBooleanOption((option) =>
+		option
+			.setName("ephemeral")
+			.setDescription("Only show this item transfer to you")
+			.setRequired(false),
 	);
 
 export async function autocomplete(
@@ -53,46 +63,52 @@ export async function autocomplete(
 		const inventory = await UserItems.findOne({
 			userId: interaction.user.id,
 		});
-		const choices: Array<{ name: string; value: string }> = [];
-
-		for (const [slug, count] of inventory?.basicItems ?? []) {
-			if (
-				count < 1 ||
-				slug.length > 94 ||
-				Object.values(allItems).some(
-					(item) =>
-						item.config.slug === slug &&
-						item.config.customizable,
+		const basicChoices = await Promise.all(
+			[...(inventory?.basicItems ?? [])]
+				.filter(
+					([slug, count]) =>
+						count > 0 &&
+						slug.length <= 94 &&
+						Object.values(allItems).every(
+							(item) =>
+								item.config.slug !== slug ||
+								!item.config.customizable,
+						),
 				)
-			) {
-				continue;
-			}
+				.map(async ([slug, count]) => ({
+					name: `${await getItemEmojiText(slug)}${itemName(slug)} (${count}x)`.slice(
+						0,
+						100,
+					),
+					value: `${BASIC_ITEM_PREFIX}${slug}`,
+				})),
+		);
+		const customChoices = await Promise.all(
+			(inventory?.customizableItems ?? []).map(
+				async (customItem) => {
+					const item = findCustomItemDefinition(
+						customItem.name,
+					);
+					if (!item) return undefined;
 
-			choices.push({
-				name: `${itemName(slug)} (x${count})`.slice(0, 100),
-				value: `${BASIC_ITEM_PREFIX}${slug}`,
-			});
-		}
-
-		for (const customItem of inventory?.customizableItems ?? []) {
-			const item = findCustomItemDefinition(customItem.name);
-			if (!item) continue;
-
-			const visibleFields = item.config
-				.visibleProps(customItem.data)
-				.map(
-					(prop) =>
-						`${item.config.customDataKeyName(prop)}: ${customItem.data.get(prop) ?? "—"}`,
-				)
-				.join(", ");
-			choices.push({
-				name: `${item.config.name}${visibleFields ? ` — ${visibleFields}` : ""}`.slice(
-					0,
-					100,
-				),
-				value: `${CUSTOM_ITEM_PREFIX}${customItem._id.toString()}`,
-			});
-		}
+					const emojiPrefix = await getItemEmojiText(
+						item.config.slug,
+					);
+					const publicId = ` (#${customItem.customId.toString(16)})`;
+					return {
+						name: `${emojiPrefix}${item.config.name.slice(0, 100 - publicId.length - emojiPrefix.length)}${publicId}`,
+						value: `${CUSTOM_ITEM_PREFIX}${customItem._id.toString()}`,
+					};
+				},
+			),
+		);
+		const choices = [
+			...basicChoices,
+			...customChoices.filter(
+				(choice): choice is { name: string; value: string } =>
+					choice !== undefined,
+			),
+		];
 
 		const focused = interaction.options
 			.getFocused()
@@ -121,10 +137,14 @@ export async function execute(
 	const recipient = interaction.options.getUser("recipient", true);
 	const selection = interaction.options.getString("item", true);
 	const amount = interaction.options.getInteger("amount") ?? 1;
+	const isEphemeral =
+		interaction.options.getBoolean("ephemeral") ?? false;
 	if (recipient.id === interaction.user.id) {
 		await interaction.reply({
 			content: "You cannot give an item to yourself.",
-			flags: [MessageFlags.Ephemeral],
+			...(isEphemeral && {
+				flags: [MessageFlags.Ephemeral],
+			}),
 		});
 		return;
 	}
@@ -136,7 +156,9 @@ export async function execute(
 	) {
 		await interaction.reply({
 			content: "The amount must be between 1 and 1000.",
-			flags: [MessageFlags.Ephemeral],
+			...(isEphemeral && {
+				flags: [MessageFlags.Ephemeral],
+			}),
 		});
 		return;
 	}
@@ -150,7 +172,9 @@ export async function execute(
 			await interaction.reply({
 				content:
 					"That customizable item selection is invalid.",
-				flags: [MessageFlags.Ephemeral],
+				...(isEphemeral && {
+					flags: [MessageFlags.Ephemeral],
+				}),
 			});
 			return;
 		}
@@ -159,7 +183,9 @@ export async function execute(
 			await interaction.reply({
 				content:
 					"You only use the amount field for basic items.",
-				flags: [MessageFlags.Ephemeral],
+				...(isEphemeral && {
+					flags: [MessageFlags.Ephemeral],
+				}),
 			});
 			return;
 		}
@@ -178,7 +204,9 @@ export async function execute(
 		if (!hasValidSlug || slug.length > 94) {
 			await interaction.reply({
 				content: "That item selection is invalid.",
-				flags: [MessageFlags.Ephemeral],
+				...(isEphemeral && {
+					flags: [MessageFlags.Ephemeral],
+				}),
 			});
 			return;
 		}
@@ -187,17 +215,31 @@ export async function execute(
 	} else {
 		await interaction.reply({
 			content: "That item selection is invalid.",
-			flags: [MessageFlags.Ephemeral],
+			...(isEphemeral && {
+				flags: [MessageFlags.Ephemeral],
+			}),
 		});
 		return;
 	}
 
-	await interaction.deferReply();
+	if (isEphemeral) {
+		await interaction.deferReply({
+			flags: [MessageFlags.Ephemeral],
+		});
+	} else {
+		await interaction.deferReply();
+	}
+
 	let session: mongoose.ClientSession | undefined;
 	let transferredItemName =
 		itemSelection.type === "basic"
 			? itemName(itemSelection.slug)
 			: "customizable item";
+	let transferredItemSlug =
+		itemSelection.type === "basic"
+			? itemSelection.slug
+			: undefined;
+	let transferredPublicId: number | undefined;
 	try {
 		session = await mongoose.startSession();
 		const activeSession = session;
@@ -228,10 +270,15 @@ export async function execute(
 				}
 
 				transferredItemName = itemDefinition.config.name;
+				transferredItemSlug = itemDefinition.config.slug;
+				transferredPublicId = customItem.customId;
 
 				const itemData = {
 					name: customItem.name,
+					customId: customItem.customId,
 					data: Object.fromEntries(customItem.data),
+					origin: interaction.user.id,
+					originTime: new Date(),
 					...(customItem.lastUsed && {
 						lastUsed: customItem.lastUsed,
 					}),
@@ -272,8 +319,11 @@ export async function execute(
 				{ session: activeSession },
 			);
 			if (removed.matchedCount !== 1) {
+				const itemEmoji = await getItemEmojiText(
+					itemSelection.slug,
+				);
 				throw new ItemTransferError(
-					`You do not have ${amount} ${itemName(itemSelection.slug)} to give.`,
+					`You do not have ${amount} ${itemEmoji}${itemName(itemSelection.slug)} to give.`,
 				);
 			}
 
@@ -303,8 +353,12 @@ export async function execute(
 		if (session) await session.endSession();
 	}
 
+	const transferredItemLabel =
+		transferredPublicId === undefined
+			? `${transferredItemSlug ? await getItemEmojiText(transferredItemSlug) : ""}${transferredItemName}`
+			: `${transferredItemSlug ? await getItemEmojiText(transferredItemSlug) : ""}${transferredItemName} (#${transferredPublicId.toString(16)})`;
 	await interaction.editReply({
-		content: `You gave ${amount} ${transferredItemName}${amount === 1 ? "" : "s"} to <@${recipient.id}>.`,
+		content: `You gave ${amount} ${transferredItemLabel}${amount === 1 ? "" : "s"} to <@${recipient.id}>.`,
 		allowedMentions: { users: [recipient.id] },
 	});
 }
