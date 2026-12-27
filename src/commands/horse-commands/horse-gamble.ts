@@ -154,7 +154,7 @@ function requiredHorseCoins(coinAmount: number): number {
 	);
 }
 
-function normalizeHorseMap(inventory: IUserHorses) {
+function normalizeHorseMap(inventory) {
 	if (!inventory) return inventory;
 	if (inventory.horses instanceof Map) return inventory;
 	const source =
@@ -565,7 +565,7 @@ const gambleCommand = {
 			? null
 			: normalizeHorseMap(await UserHorses.findOne({
 				userId: interaction.user.id,
-			}).cast());
+			}));
 		devLog(
 			`/horsegamble: Loaded inventory for user ${interaction.user.id} | coins=${inventory?.horseCoins || 0}`,
 			"micro",
