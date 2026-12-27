@@ -119,7 +119,7 @@ async function updateStreak(userId: string, isNetWin: boolean, interaction: Chat
 	};
 }
 
-function getClosestHorse(targetValue: number): string {
+function getClosestHorse(targetValue: number): string | undefined {
 	let minDiff = Infinity;
 	let candidates: string[] = [];
 	for (const [slug, data] of Object.entries(HORSE_VALUES)) {
@@ -134,7 +134,7 @@ function getClosestHorse(targetValue: number): string {
 		}
 	}
 
-	return notUndefined(candidates[Math.floor(Math.random() * candidates.length)]);
+	return candidates[Math.floor(Math.random() * candidates.length)];
 }
 
 function calculateCoinCostPerHorse(coinAmount: number): number {
@@ -1922,7 +1922,7 @@ const gambleCommand = {
 
 		const remainingLine =
 			!isTopBottom && !isTest
-				? `, remaining: ${inventory.horses.get(notUndefined(initialHorsesToGamble[0])) || 0}`
+				? `, remaining: ${inventory.horses.get(initialHorsesToGamble[0]) || 0}`
 				: "";
 
 		const horseLabel = isTop
