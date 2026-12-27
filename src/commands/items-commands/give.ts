@@ -76,7 +76,7 @@ export async function autocomplete(
 						),
 				)
 				.map(async ([slug, count]) => ({
-					name: `${await getItemEmojiText(slug)}${itemName(slug)} (${count}x)`.slice(
+					name: `${itemName(slug)} (${count}x)`.slice(
 						0,
 						100,
 					),

@@ -440,7 +440,7 @@ function sendSpawnMessages(
 	if (present) {
 		queueMessage({
 			channel,
-			content: `Gustobot Santa has also gifted you a ${present.emoji}${present.name}!`,
+			content: `Gustobot Santa has also gifted you a ${present.emoji}**${present.name}**!`,
 			priority: 2,
 			allowedMentions: { parse: [] },
 		}).catch((error: unknown) => {

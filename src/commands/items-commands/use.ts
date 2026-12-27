@@ -13,7 +13,9 @@ const CUSTOM_ITEM_PREFIX = "custom:";
 
 export const data = new SlashCommandSubcommandBuilder()
 	.setName("use")
-	.setDescription("You should probably use /items inventory instead")
+	.setDescription(
+		"You should probably use /items inventory instead",
+	)
 	.addStringOption((option) =>
 		option
 			.setName("item")
@@ -48,7 +50,7 @@ export async function autocomplete(
 					if (!item) return undefined;
 
 					return {
-						name: `${await getItemEmojiText(slug)}${item.config.name} (${count}x)`.slice(
+						name: `${item.config.name} (${count}x)`.slice(
 							0,
 							100,
 						),
