@@ -448,7 +448,7 @@ const gambleCommand = {
 			const inventory = normalizeHorseMap(
 				await UserHorses.findOne({
 					userId: interaction.user.id,
-				}).lean().cast(),
+				}).lean(),
 			);
 
 			const choices = [
