@@ -18,7 +18,6 @@ import {
 import { type IUserHorses, UserHorses } from "../../lib/models.js";
 import { recordUserStatsAndNotify } from "../../lib/helpers/user-stats.js";
 import type { Model } from "mongoose";
-import { notUndefined } from "../../lib/helpers/undefineds.js";
 type VirtualInventory = {
 	horses:Map<string, number>,
 	horseCoins:number
@@ -134,7 +133,7 @@ function getClosestHorse(targetValue: number): string {
 		}
 	}
 
-	return notUndefined(candidates[Math.floor(Math.random() * candidates.length)]);
+	return candidates[Math.floor(Math.random() * candidates.length)];
 }
 
 function calculateCoinCostPerHorse(coinAmount: number): number {
@@ -154,7 +153,7 @@ function requiredHorseCoins(coinAmount: number): number {
 	);
 }
 
-function normalizeHorseMap(inventory: IUserHorses) {
+function normalizeHorseMap(inventory) {
 	if (!inventory) return inventory;
 	if (inventory.horses instanceof Map) return inventory;
 	const source =
@@ -222,7 +221,7 @@ function simulateBulkPass(slugsToGamble: string[],
 
 		virtualInv.horseCoins -= costPerHorse;
 		coinsSpent += costPerHorse;
-		const startValue = notUndefined(HORSE_VALUES[slug]).value;
+		const startValue = HORSE_VALUES[slug].value;
 		dollarsGambled += startValue;
 
 		if (
@@ -231,7 +230,7 @@ function simulateBulkPass(slugsToGamble: string[],
 		) {
 			virtualInv.horses.set(
 				slug,
-				notUndefined(virtualInv.horses.get(slug)) - 1,
+				virtualInv.horses.get(slug) - 1,
 			);
 			netValueChange -= startValue;
 			dollarsLost -= startValue;
@@ -249,7 +248,7 @@ function simulateBulkPass(slugsToGamble: string[],
 		if (change < effectivelossthresh) {
 			virtualInv.horses.set(
 				slug,
-				notUndefined(virtualInv.horses.get(slug)) - 1,
+				virtualInv.horses.get(slug) - 1,
 			);
 			netValueChange -= startValue;
 			dollarsLost -= startValue;
@@ -257,12 +256,12 @@ function simulateBulkPass(slugsToGamble: string[],
 			completeLosses++;
 		} else {
 			const closestSlug = getClosestHorse(targetValue);
-			const endValue = notUndefined(HORSE_VALUES[closestSlug]).value;
+			const endValue = HORSE_VALUES[closestSlug].value;
 			const actualDiff = endValue - startValue;
 
 			virtualInv.horses.set(
 				slug,
-				notUndefined(virtualInv.horses.get(slug)) - 1,
+				virtualInv.horses.get(slug) - 1,
 			);
 
 			if (closestSlug === slug) {
@@ -448,7 +447,7 @@ const gambleCommand = {
 			const inventory = normalizeHorseMap(
 				await UserHorses.findOne({
 					userId: interaction.user.id,
-				}).lean().cast(),
+				}).lean(),
 			);
 
 			const choices = [
@@ -565,7 +564,7 @@ const gambleCommand = {
 			? null
 			: normalizeHorseMap(await UserHorses.findOne({
 				userId: interaction.user.id,
-			}).cast());
+			}));
 		devLog(
 			`/horsegamble: Loaded inventory for user ${interaction.user.id} | coins=${inventory?.horseCoins || 0}`,
 			"micro",
@@ -1922,7 +1921,7 @@ const gambleCommand = {
 
 		const remainingLine =
 			!isTopBottom && !isTest
-				? `, remaining: ${inventory.horses.get(notUndefined(initialHorsesToGamble[0])) || 0}`
+				? `, remaining: ${inventory.horses.get(initialHorsesToGamble[0]) || 0}`
 				: "";
 
 		const horseLabel = isTop
