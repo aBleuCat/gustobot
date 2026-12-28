@@ -16,6 +16,7 @@ import { type IUserHorses, UserHorses } from "../../lib/models.js";
 import { recordUserStatsAndNotify } from "../../lib/helpers/user-stats.js";
 import type { Model } from "mongoose";
 import { isNullOrUndefined, notNullOrUndefined, notUndefined } from "../../lib/helpers/undefineds.js";
+
 type VirtualInventory = {
 	horses:Map<string, number>,
 	horseCoins:number
@@ -35,6 +36,12 @@ type BulkResult = {
 	gained: Map<string, number>,
 	cycleOutput: Map<string, number>,
 }
+type CompressedHorse = {
+	slug: string,
+	value: number,
+	count:number
+}
+
 const HORSE_VALUES = castAsHorseData(rawHorseValues);
 const HOUSE_USER_ID = "1469509600561729710";
 const COMMON_HORSE = "common_horse";
@@ -158,6 +165,7 @@ function calculateCoinCostPerHorse(coinAmount: number): number {
 	);
 }
 
+//Literally legacy code the only ref is INSIDE COMMENTED CODE
 function requiredHorseCoins(coinAmount: number): number {
 	return (
 		Math.ceil(
@@ -190,8 +198,8 @@ async function getOrCreateInventory(UserHorses: Model<IUserHorses>, userId: stri
 }
 
 // Returns [{slug, value, count}] sorted by value — does NOT expand by count to avoid OOM
-function getSortedHorseList(inventory: IUserHorses, sortDir = "asc") {
-	const list = [];
+function getSortedHorseList(inventory: IUserHorses, sortDir = "asc"): CompressedHorse[] {
+	const list: CompressedHorse[] = [];
 	for (const [slug, count] of inventory.horses.entries()) {
 		if (count > 0 && HORSE_VALUES[slug]) {
 			list.push({
@@ -789,7 +797,7 @@ const gambleCommand = {
 				return interaction.editReply({content: "An unexpected error occurred {3}"});
 			}
 			const sortDir = isTop ? "desc" : "asc";
-			const sorted = getSortedHorseList(inventory, sortDir);
+			const sorted: CompressedHorse[] = getSortedHorseList(inventory, sortDir);
 			if (sorted.length === 0) {
 				return interaction.editReply({
 					content: `You don't have any horses to gamble!`,
@@ -1401,7 +1409,7 @@ const gambleCommand = {
 				if(isNullOrUndefined(inventory)) {
 					return interaction.editReply({content: "An unexpected error occurred {8}"});
 				}
-				const victims = [];
+				const victims: {slug: string, value: number}[] = [];
 				for (const entry of getSortedHorseList(
 					inventory,
 					"asc",
