@@ -159,7 +159,10 @@ function listSourceTree(dir: string, depth: number): string {
 	return lines.join("\n");
 }
 
-type RegisteredModel = (typeof models)[keyof typeof models];
+type RegisteredModel = (typeof models)[keyof typeof models] & {
+  schema: { paths: Record<string, any> };
+  collection: { name: string };
+};
 
 function listModelFields(model: RegisteredModel): string[] {
 	const fields: string[] = [];
