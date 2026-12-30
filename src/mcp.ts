@@ -176,7 +176,6 @@ function isRegisteredModel(model: unknown): model is RegisteredModel {
 }
 
 function listModelFields(model: RegisteredModel): string[] {
-  if (!isRegisteredModel(model)) return [];
 	const fields: string[] = [];
 	for (const [field, schemaType] of Object.entries(model.schema.paths)) {
 		if (field === "__v") continue;
