@@ -164,7 +164,19 @@ type RegisteredModel = (typeof models)[keyof typeof models] & {
   collection: { name: string };
 };
 
+function isRegisteredModel(model: unknown): model is RegisteredModel {
+  return (
+    typeof model === "object" &&
+     model !== null &&
+    "schema" in model &&
+    "paths" in (model as { schema: { paths: unknown } }).schema &&
+    "collection" in model &&
+    "name" in (model as { collection: { name: string } }).collection
+  );
+}
+
 function listModelFields(model: RegisteredModel): string[] {
+  if (!isRegisteredModel(model)) return [];
 	const fields: string[] = [];
 	for (const [field, schemaType] of Object.entries(model.schema.paths)) {
 		if (field === "__v") continue;
@@ -179,9 +191,12 @@ function listModelFields(model: RegisteredModel): string[] {
 function listModels(): string {
 	const sections: string[] = [];
 	for (const [name, model] of Object.entries(models)) {
-		sections.push(
+		if (!isRegisteredModel(model)) {
+      sections.push(`### ${name}\n\n- collection: \`unknown\`\n`); } else {
+        sections.push(
 			`### ${name}\n\n- collection: \`${model.collection.name}\`\n${listModelFields(model).join("\n")}\n`,
-		);
+        );
+      }
 	}
 
 	return sections.join("\n");
