@@ -159,7 +159,21 @@ function listSourceTree(dir: string, depth: number): string {
 	return lines.join("\n");
 }
 
-type RegisteredModel = (typeof models)[keyof typeof models];
+type RegisteredModel = (typeof models)[keyof typeof models] & {
+  schema: { paths: Record<string, any> };
+  collection: { name: string };
+};
+
+function isRegisteredModel(model: unknown): model is RegisteredModel {
+  return (
+    typeof model === "object" &&
+     model !== null &&
+    "schema" in model &&
+    "paths" in (model as { schema: { paths: unknown } }).schema &&
+    "collection" in model &&
+    "name" in (model as { collection: { name: string } }).collection
+  );
+}
 
 function listModelFields(model: RegisteredModel): string[] {
 	const fields: string[] = [];
@@ -176,9 +190,12 @@ function listModelFields(model: RegisteredModel): string[] {
 function listModels(): string {
 	const sections: string[] = [];
 	for (const [name, model] of Object.entries(models)) {
-		sections.push(
+		if (!isRegisteredModel(model)) {
+      sections.push(`### ${name}\n\n- collection: \`unknown\`\n`); } else {
+        sections.push(
 			`### ${name}\n\n- collection: \`${model.collection.name}\`\n${listModelFields(model).join("\n")}\n`,
-		);
+        );
+      }
 	}
 
 	return sections.join("\n");
