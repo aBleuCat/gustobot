@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import {
 	ActionRowBuilder,
 	type AutocompleteInteraction,
@@ -20,9 +21,34 @@ import { horseName } from "../../lib/helpers/horse-funcs.js";
 import { config, immutConfig } from "../../lib/config.js";
 
 const HORSE_VALUES = castAsHorseData(rawHorseValues);
-const escapeRegex = (input: string) =>
-	input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const TRAINING_DURATION_BEFORE_EXPIRATION = 2 * immutConfig.MINUTE_MS;
+
+function trainedHorseNameFilter(ownerId: string, name: string) {
+	const normalizedName = name.trim().toLocaleLowerCase();
+	return {
+		ownerId,
+		$or: [
+			{ normalizedName },
+			{
+				$expr: {
+					$and: [
+						{ $eq: [{ $type: "$name" }, "string"] },
+						{
+							$eq: [
+								{
+									$toLower: {
+										$trim: { input: "$name" },
+									},
+								},
+								normalizedName,
+							],
+						},
+					],
+				},
+			},
+		],
+	};
+}
 
 export const data = new SlashCommandSubcommandBuilder()
 	.setName("train")
@@ -40,7 +66,8 @@ export const data = new SlashCommandSubcommandBuilder()
 			.setDescription(
 				"What do you want to name your trained horsy?",
 			)
-			.setRequired(true),
+			.setRequired(true)
+			.setMaxLength(100),
 	);
 
 export async function autocomplete(
@@ -52,8 +79,8 @@ export async function autocomplete(
 	});
 	const choices = [];
 	if (inventory?.horses) {
-		for (const [slug, count] of inventory.horses.entries()) {
-			if (count > 0 && HORSE_VALUES[slug]) {
+		for (const [slug, count] of inventory.horses) {
+			if (count > 0 && Object.hasOwn(HORSE_VALUES, slug)) {
 				choices.push({
 					name: `${horseName(slug)} (x${count})`,
 					value: slug,
@@ -82,36 +109,46 @@ export async function execute(
 		.select("horseCoins")
 		.lean();
 
-	const userCoins = userInventory?.horseCoins;
-	if (!horseSlug || !name)
+	if (!horseSlug || !name) {
 		return interaction.reply({
 			content:
 				"Something went wrong when recieving your inputs",
 			flags: [MessageFlags.Ephemeral],
 		});
+	}
+
+	const userCoins = userInventory?.horseCoins;
 	// Captured into fresh consts so the narrowed (non-null) type
 	// survives being read inside the nested handleTrainAcceptance
 	// closure below, since TS narrowing doesn't cross function boundaries.
 	const trainedHorseSlug = horseSlug;
 	const trainedHorseName = name;
+	if (trainedHorseName.trim().length === 0) {
+		return interaction.reply({
+			content: "A trained horse name cannot be blank.",
+			flags: [MessageFlags.Ephemeral],
+		});
+	}
+
 	const horseObject = HORSE_VALUES[horseSlug];
-	if (!horseObject)
+	if (!horseObject || !Object.hasOwn(HORSE_VALUES, horseSlug)) {
 		return interaction.reply({
 			content: "That horse doesn't seem to exist",
 			flags: [MessageFlags.Ephemeral],
 		});
-	if (userCoins === undefined || userCoins === null)
+	}
+
+	if (userCoins === undefined || userCoins === null) {
 		return interaction.reply({
 			content:
 				"Could not find your inventory, or your inventory has been lobotomized",
 			flags: [MessageFlags.Ephemeral],
 		});
+	}
 
-	const escapedName = escapeRegex(name);
-	const existingHorse = await TrainedHorses.findOne({
-		ownerId: interaction.user.id,
-		name: { $regex: new RegExp(`^${escapedName}$`, "iv") },
-	});
+	const existingHorse = await TrainedHorses.findOne(
+		trainedHorseNameFilter(interaction.user.id, name),
+	);
 
 	if (existingHorse) {
 		return interaction.reply({
@@ -125,11 +162,13 @@ export async function execute(
 	const price =
 		Math.floor(value / config.TRAINING_PRICE_DIVISOR) +
 		config.TRAINING_PRICE_CONSTANT;
-	if (userCoins < price)
+	if (userCoins < price) {
 		return interaction.reply({
 			content: `You do not have enough moneys to pay for the cost of training this horse\nIt costs ${price}, but you only have ${userCoins}`,
 			flags: [MessageFlags.Ephemeral],
 		});
+	}
+
 	const speedModifier = Number(
 		(Math.random() * 0.2 - 0.1).toFixed(2),
 	); // Generate number betwen 0.1 and -0.1
@@ -173,7 +212,7 @@ export async function execute(
 	collector.on(
 		"collect",
 		(buttonInteraction: ButtonInteraction) => {
-			(async (buttonInteraction: ButtonInteraction) => {
+			void (async () => {
 				try {
 					await handleTrainAcceptance(buttonInteraction);
 				} catch (error) {
@@ -189,7 +228,7 @@ export async function execute(
 						})
 						.catch(() => undefined);
 				}
-			})(buttonInteraction);
+			})();
 		},
 	);
 
@@ -207,11 +246,13 @@ export async function execute(
 	async function handleTrainAcceptance(
 		buttonInteraction: ButtonInteraction,
 	) {
-		if (buttonInteraction.user.id !== interaction.user.id)
+		if (buttonInteraction.user.id !== interaction.user.id) {
 			return buttonInteraction.reply({
 				content: `What are you trynna do? Only <@${interaction.user.id}> can confirm this`,
 				flags: [MessageFlags.Ephemeral],
 			});
+		}
+
 		if (buttonInteraction.customId === "train_pay_reject") {
 			collector.stop("cancelled");
 			return buttonInteraction.update({
@@ -220,18 +261,18 @@ export async function execute(
 			});
 		}
 
-		const secondNameDupeCheck = await TrainedHorses.findOne({
-			ownerId: interaction.user.id,
-			name: {
-				$regex: new RegExp(`^${escapedName}$`, "iv"),
-			},
-		});
+		const secondNameDupeCheck = await TrainedHorses.findOne(
+			trainedHorseNameFilter(
+				interaction.user.id,
+				trainedHorseName,
+			),
+		);
 
 		if (secondNameDupeCheck) {
 			collector.stop("rejected_duplicate_name");
 
 			return buttonInteraction.update({
-				content: `Transaction failed. You managed to create a horse named **${name}** while this prompt was open.`,
+				content: `Transaction failed. You managed to create a horse named **${trainedHorseName}** while this prompt was open.`,
 				components: [],
 			});
 		}
@@ -242,31 +283,6 @@ export async function execute(
 		because normal actions are not designed to
 		E.g., /horses give only interacts with UserHorses
 		and not with TrainedHorses, creating a dupe bug */
-		const updateResult = await UserHorses.updateOne(
-			{
-				userId: interaction.user.id,
-				// Check that they have enough coins RIGHT NOW
-				horseCoins: { $gte: price },
-				// Check that they still have at least 1 of this horse type
-				[`horses.${horseSlug}`]: { $gt: 0 },
-			},
-			{
-				$inc: {
-					[`horses.${horseSlug}`]: -1,
-					horseCoins: -price,
-				},
-			},
-		);
-
-		// If no documents matched, it means they spent their coins or gave away horse
-		if (updateResult.matchedCount === 0) {
-			return buttonInteraction.reply({
-				content:
-					"Transaction failed! You no longer have enough coins or the required horse.",
-				flags: [MessageFlags.Ephemeral],
-			});
-		}
-
 		const trainedHorse: ITrainedHorsesProps = {
 			ownerId: interaction.user.id,
 			name: trainedHorseName,
@@ -276,7 +292,65 @@ export async function execute(
 			xp: 0,
 		};
 
-		await TrainedHorses.create(trainedHorse);
+		const session = await mongoose.startSession();
+		try {
+			await session.withTransaction(async () => {
+				const duplicateName = await TrainedHorses.findOne(
+					trainedHorseNameFilter(
+						interaction.user.id,
+						trainedHorseName,
+					),
+					{ _id: 1 },
+				).session(session);
+				if (duplicateName) {
+					throw new Error(
+						"That trained horse name was created while the prompt was open.",
+					);
+				}
+
+				const updateResult = await UserHorses.updateOne(
+					{
+						userId: interaction.user.id,
+						horseCoins: { $gte: price },
+						[`horses.${horseSlug}`]: { $gt: 0 },
+					},
+					{
+						$inc: {
+							[`horses.${horseSlug}`]: -1,
+							horseCoins: -price,
+						},
+					},
+					{ session },
+				);
+
+				if (updateResult.matchedCount === 0) {
+					throw new Error(
+						"You no longer have enough coins or the required horse.",
+					);
+				}
+
+				await TrainedHorses.create([trainedHorse], {
+					session,
+				});
+			});
+		} catch (error: unknown) {
+			console.error(
+				"Failed to finish trained horse transaction:",
+				error,
+			);
+			const reason =
+				error instanceof Error ? error.message : "";
+			await buttonInteraction.reply({
+				content: reason
+					? `Transaction failed! ${reason}`
+					: "Transaction failed! Please try again.",
+				flags: [MessageFlags.Ephemeral],
+			});
+			return;
+		} finally {
+			await session.endSession();
+		}
+
 		return buttonInteraction.update({
 			embeds: [embed],
 			components: [],

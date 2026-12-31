@@ -152,9 +152,15 @@ function buildBegUpdate(
 	const horseCoins =
 		(typeof reward === "number" ? reward : 0) +
 		(streakReward.coins ?? 0);
-	const $inc: Record<string, number> = { horseCoins };
-	if (streakReward.horse) $inc[`horses.${streakReward.horse}`] = 1;
-	if (typeof reward === "string") $inc[`horses.${reward}`] = 1;
+	const $inc: Record<string, number> = {
+		horseCoins,
+		...(streakReward.horse && {
+			[`horses.${streakReward.horse}`]: 1,
+		}),
+		...(typeof reward === "string" && {
+			[`horses.${reward}`]: 1,
+		}),
+	};
 	return { $set, $inc };
 }
 

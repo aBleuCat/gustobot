@@ -101,6 +101,7 @@ export type IOrbitalScript = {
 export type ITrainedHorsesProps = {
 	ownerId: string;
 	name: string;
+	normalizedName?: string;
 	breed: string;
 	speedModifier: number; // The modifier on the breed's base speed that yeilds speed. It's here for easier balancing.
 	speed: number;
@@ -535,6 +536,7 @@ export const OrbitalScript = mongoose.model(
 const trainedHorsesSchema = new mongoose.Schema<ITrainedHorses>({
 	ownerId: String,
 	name: String,
+	normalizedName: String,
 	breed: String,
 	speed: Number,
 	speedModifier: Number,
@@ -542,6 +544,17 @@ const trainedHorsesSchema = new mongoose.Schema<ITrainedHorses>({
 });
 // eslint-disable-next-line unicorn/no-top-level-side-effects
 trainedHorsesSchema.index({ ownerId: 1 });
+// eslint-disable-next-line unicorn/no-top-level-side-effects
+trainedHorsesSchema.index(
+	{ ownerId: 1, normalizedName: 1 },
+	{ unique: true, sparse: true },
+);
+// eslint-disable-next-line unicorn/no-top-level-side-effects
+trainedHorsesSchema.pre("validate", function () {
+	if (typeof this.name === "string") {
+		this.normalizedName = this.name.trim().toLocaleLowerCase();
+	}
+});
 // eslint-disable-next-line @typescript-eslint/naming-convention
 export const TrainedHorses = mongoose.model(
 	"TrainedHorses",
