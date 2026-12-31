@@ -1,8 +1,10 @@
+import { Buffer } from "node:buffer";
 import mongoose from "mongoose";
 import type { ApplicationEmoji } from "discord.js";
 import { discordTimestamp } from "../lib/helpers/time-helpers.js";
 import {
 	ServerEffects,
+	TrainedHorses,
 	UserEffects,
 	UserHorses,
 	UserItems,
@@ -25,6 +27,8 @@ export type ItemEffectInput =
 type ItemEffectTarget =
 	| "itemInventory"
 	| "horseInventory"
+	| "trainedHorseInventory"
+	| "horseCoins"
 	| "userEffects"
 	| "globalEffects"
 	| "serverEffects";
@@ -59,6 +63,61 @@ function humanizeCustomDataKey(key: string): string {
 				: word,
 		)
 		.join(" ");
+}
+
+export type TrainedHorseGiftData = {
+	id: string;
+	name: string;
+	breed: string;
+	speed: number;
+	speedModifier: number;
+	xp: number;
+};
+
+export function encodeTrainedHorseGiftKey(
+	horse: TrainedHorseGiftData,
+): string {
+	return `trained_${Buffer.from(
+		JSON.stringify(horse),
+		"utf8",
+	).toString("base64url")}`;
+}
+
+export function decodeTrainedHorseGiftKey(
+	key: string,
+): TrainedHorseGiftData | undefined {
+	if (!key.startsWith("trained_") || key.length <= 8) {
+		return undefined;
+	}
+
+	try {
+		const horse = JSON.parse(
+			Buffer.from(key.slice(8), "base64url").toString("utf8"),
+		) as Partial<TrainedHorseGiftData>;
+		if (
+			typeof horse.id !== "string" ||
+			typeof horse.name !== "string" ||
+			horse.name.trim().length === 0 ||
+			horse.name.length > 100 ||
+			typeof horse.breed !== "string" ||
+			horse.breed.trim().length === 0 ||
+			!isRegisteredHorseSlug(horse.breed) ||
+			typeof horse.speed !== "number" ||
+			!Number.isFinite(horse.speed) ||
+			horse.speed < 0 ||
+			typeof horse.speedModifier !== "number" ||
+			!Number.isFinite(horse.speedModifier) ||
+			typeof horse.xp !== "number" ||
+			!Number.isSafeInteger(horse.xp) ||
+			horse.xp < 0
+		) {
+			return undefined;
+		}
+
+		return horse as TrainedHorseGiftData;
+	} catch {
+		return undefined;
+	}
 }
 
 class Item<
@@ -414,6 +473,11 @@ class Item<
 type SpawnEffectScope = "user" | "server";
 
 const HORSE_VALUES = castAsHorseData(rawHorseValues);
+
+export function isRegisteredHorseSlug(slug: string): boolean {
+	return Object.hasOwn(HORSE_VALUES, slug);
+}
+
 const SPAWNABLE_HORSE_SLUGS = Object.entries(HORSE_VALUES)
 	.filter(([, horse]) => horse.spawn !== false)
 	.map(([slug]) => slug);
@@ -638,11 +702,25 @@ export const gift = new Item({
 	customizable: true,
 	checkInputs: [],
 	effectInputs: ["userId", "customData"],
-	effectTargets: ["horseInventory", "itemInventory"],
+	effectTargets: [
+		"horseInventory",
+		"trainedHorseInventory",
+		"horseCoins",
+		"itemInventory",
+	],
 	visibleProps: () => [],
 	customDataKeyName(key) {
 		const [category, ...slugParts] = key.split("_");
 		const slug = slugParts.join("_");
+		const trainedHorse = decodeTrainedHorseGiftKey(key);
+		if (trainedHorse) {
+			return `${trainedHorse.name} (trained horse)`;
+		}
+
+		if (key === "horse_coin") {
+			return "Horse coins";
+		}
+
 		if (category === "horse" && slug) {
 			const name = horseName(slug);
 			return `${name === slug ? humanizeCustomDataKey(slug) : name} (horse)`;
@@ -684,7 +762,9 @@ export const gift = new Item({
 		}
 
 		const horses: Array<[string, number]> = [];
+		const trainedHorses: TrainedHorseGiftData[] = [];
 		const items: Array<[string, number]> = [];
+		let horseCoins = 0;
 		for (const [key, value] of entries) {
 			if (
 				typeof value !== "number" ||
@@ -696,8 +776,26 @@ export const gift = new Item({
 				);
 			}
 
-			if (key.startsWith("horse_") && key.length > 6) {
-				horses.push([key.slice(6), value]);
+			const trainedHorse = decodeTrainedHorseGiftKey(key);
+			if (trainedHorse) {
+				if (value !== 1) {
+					throw new TypeError(
+						"A trained horse gift entry must have quantity 1.",
+					);
+				}
+
+				trainedHorses.push(trainedHorse);
+			} else if (key === "horse_coin") {
+				horseCoins = value;
+			} else if (key.startsWith("horse_") && key.length > 6) {
+				const horseSlug = key.slice(6);
+				if (!isRegisteredHorseSlug(horseSlug)) {
+					throw new TypeError(
+						`Invalid gift horse: ${horseSlug}`,
+					);
+				}
+
+				horses.push([horseSlug, value]);
 			} else if (key.startsWith("item_") && key.length > 5) {
 				items.push([key.slice(5), value]);
 			} else {
@@ -732,6 +830,100 @@ export const gift = new Item({
 			);
 		}
 
+		if (trainedHorses.length > 0) {
+			const existingNameQuery = TrainedHorses.find(
+				{ ownerId: userId },
+				{ name: 1 },
+			).lean();
+			const existingNames = await (session
+				? existingNameQuery.session(session)
+				: existingNameQuery);
+			const existingNameSet = new Set(
+				existingNames
+					.map((horse) =>
+						typeof horse.name === "string"
+							? horse.name.trim().toLocaleLowerCase()
+							: "",
+					)
+					.filter((name) => name.length > 0),
+			);
+			for (const horse of trainedHorses) {
+				const normalizedName = horse.name
+					.trim()
+					.toLocaleLowerCase();
+				if (
+					normalizedName.length === 0 ||
+					existingNameSet.has(normalizedName)
+				) {
+					throw new TypeError(
+						`A trained horse named ${horse.name} already exists or the name is invalid.`,
+					);
+				}
+
+				existingNameSet.add(normalizedName);
+			}
+
+			await TrainedHorses.create(
+				trainedHorses.map((horse) => ({
+					ownerId: userId,
+					name: horse.name,
+					breed: horse.breed,
+					speed: horse.speed,
+					speedModifier: horse.speedModifier,
+					xp: horse.xp,
+				})),
+				session ? { session } : {},
+			);
+		}
+
+		if (horseCoins > 0) {
+			const HORSE_COIN_MAX = 9_007_199_254_740_991;
+			const existingBalanceQuery = UserHorses.findOne({
+				userId,
+			});
+			const existingBalance = await (session
+				? existingBalanceQuery.session(session)
+				: existingBalanceQuery);
+			const currentBalance = existingBalance?.horseCoins ?? 0;
+			if (
+				!Number.isSafeInteger(currentBalance) ||
+				!Number.isSafeInteger(currentBalance + horseCoins) ||
+				currentBalance + horseCoins > HORSE_COIN_MAX
+			) {
+				throw new RangeError(
+					"Adding these horse coins would exceed the maximum balance.",
+				);
+			}
+
+			const coinResult = await UserHorses.updateOne(
+				{
+					userId,
+					$or: [
+						{ horseCoins: { $exists: false } },
+						{
+							horseCoins: {
+								$lte: HORSE_COIN_MAX - horseCoins,
+							},
+						},
+					],
+				},
+				{ $inc: { horseCoins } },
+				{
+					upsert: true,
+					setDefaultsOnInsert: true,
+					...(session && { session }),
+				},
+			);
+			if (
+				coinResult.matchedCount !== 1 &&
+				coinResult.upsertedCount !== 1
+			) {
+				throw new RangeError(
+					"Adding these horse coins would exceed the maximum balance.",
+				);
+			}
+		}
+
 		if (items.length > 0) {
 			await UserItems.findOneAndUpdate(
 				{ userId },
@@ -758,6 +950,13 @@ export const gift = new Item({
 					([key, value]) =>
 						`🐎 ${value}x ${horseName(key)}`,
 				),
+				...trainedHorses.map(
+					(horse) =>
+						`🐎 ${horse.name} (${horseName(horse.breed)})`,
+				),
+				...(horseCoins > 0
+					? [`🪙 ${horseCoins} Horse Coins`]
+					: []),
 				...(await Promise.all(
 					items.map(
 						async ([key, value]) =>
@@ -1395,12 +1594,13 @@ function createPresent(options: {
 				);
 			}
 
-			const descriptions: string[] = [];
-			for (const reward of options.rollReward()) {
-				descriptions.push(
-					await grantPresentReward(userId, reward, session),
-				);
-			}
+			const descriptions = await Promise.all(
+				options
+					.rollReward()
+					.map(async (reward) =>
+						grantPresentReward(userId, reward, session),
+					),
+			);
 			const emoji = await getItemEmojiText(options.slug);
 			return `Inside the ${emoji}${options.name}, you received:\n${descriptions.join("\n")}`;
 		},

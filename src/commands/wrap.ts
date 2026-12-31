@@ -15,11 +15,18 @@ import {
 	type ButtonInteraction,
 	type ChatInputCommandInteraction,
 	type ModalSubmitInteraction,
-	type StringSelectMenuInteraction,
 } from "discord.js";
-import { getItemEmojiText, gift, itemName } from "../data/items.js";
+import {
+	decodeTrainedHorseGiftKey,
+	encodeTrainedHorseGiftKey,
+	getItemEmojiText,
+	gift,
+	itemName,
+	isRegisteredHorseSlug,
+} from "../data/items.js";
 import {
 	nextCustomItemId,
+	TrainedHorses,
 	UserHorses,
 	UserItems,
 } from "../lib/models.js";
@@ -34,14 +41,20 @@ type WrapOption = {
 type InventorySelection = {
 	horseOptions: WrapOption[];
 	itemOptions: WrapOption[];
+	trainedHorseOptions: WrapOption[];
 	horsePages: WrapOption[][];
 	itemPages: WrapOption[][];
+	trainedHorsePages: WrapOption[][];
 	horsePage: number;
 	itemPage: number;
+	trainedHorsePage: number;
 	selectedHorse: string | undefined;
 	selectedItem: string | undefined;
+	selectedTrainedHorse: string | undefined;
 	horses: Map<string, number>;
 	items: Map<string, number>;
+	trainedHorses: Map<string, number>;
+	horseCoins: number;
 };
 
 const OPTIONS_PER_PAGE = 25;
@@ -128,9 +141,16 @@ function buildPanel(state: InventorySelection): ContainerBuilder {
 	const itemLabel = (slug: string) =>
 		state.itemOptions.find((option) => option.slug === slug)
 			?.label ?? itemName(slug);
+	const trainedHorseLabel = (slug: string) =>
+		state.trainedHorseOptions.find(
+			(option) => option.slug === slug,
+		)?.label ??
+		decodeTrainedHorseGiftKey(slug)?.name ??
+		"Trained horse";
 	const summary = [
 		`**Selected horse:** ${state.selectedHorse ? horseName(state.selectedHorse) : "None"}`,
 		`**Selected item:** ${state.selectedItem ? itemLabel(state.selectedItem) : "None"}`,
+		`**Selected trained horse:** ${state.selectedTrainedHorse ? trainedHorseLabel(state.selectedTrainedHorse) : "None"}`,
 		"",
 		"## Gift contents",
 		"**Horses**",
@@ -139,6 +159,13 @@ function buildPanel(state: InventorySelection): ContainerBuilder {
 			([slug, quantity]) => `${quantity} ${horseName(slug)}`,
 		),
 		...(state.horses.size === 0 ? ["None"] : []),
+		"**Trained horses**",
+		...Array.from(state.trainedHorses, ([slug]) =>
+			trainedHorseLabel(slug),
+		),
+		...(state.trainedHorses.size === 0 ? ["None"] : []),
+		"**Horse coins**",
+		state.horseCoins > 0 ? `🪙 ${state.horseCoins}` : "None",
 		"**Basic items**",
 		...Array.from(
 			state.items,
@@ -179,13 +206,38 @@ function buildPanel(state: InventorySelection): ContainerBuilder {
 					state.itemPage >= state.itemPages.length - 1,
 				),
 		);
-	const addActions =
+	const trainedNavigation =
+		new ActionRowBuilder<ButtonBuilder>().addComponents(
+			new ButtonBuilder()
+				.setCustomId("wrap:trained:previous")
+				.setLabel("Trained previous")
+				.setStyle(ButtonStyle.Secondary)
+				.setDisabled(state.trainedHorsePage === 0),
+			new ButtonBuilder()
+				.setCustomId("wrap:trained:next")
+				.setLabel("Trained next")
+				.setStyle(ButtonStyle.Secondary)
+				.setDisabled(
+					state.trainedHorsePage >=
+						state.trainedHorsePages.length - 1,
+				),
+		);
+	const giftActions =
 		new ActionRowBuilder<ButtonBuilder>().addComponents(
 			new ButtonBuilder()
 				.setCustomId("wrap:add-horse")
 				.setLabel("Add horse")
 				.setStyle(ButtonStyle.Primary)
 				.setDisabled(!state.selectedHorse),
+			new ButtonBuilder()
+				.setCustomId("wrap:add-coins")
+				.setLabel("Add horse coins")
+				.setStyle(ButtonStyle.Primary),
+			new ButtonBuilder()
+				.setCustomId("wrap:add-trained")
+				.setLabel("Add trained horse")
+				.setStyle(ButtonStyle.Primary)
+				.setDisabled(!state.selectedTrainedHorse),
 			new ButtonBuilder()
 				.setCustomId("wrap:add-item")
 				.setLabel("Add item")
@@ -199,7 +251,11 @@ function buildPanel(state: InventorySelection): ContainerBuilder {
 				.setLabel("Wrap gift")
 				.setStyle(ButtonStyle.Success)
 				.setDisabled(
-					state.horses.size + state.items.size === 0,
+					state.horses.size +
+						state.trainedHorses.size +
+						(state.horseCoins > 0 ? 1 : 0) +
+						state.items.size ===
+						0,
 				),
 			new ButtonBuilder()
 				.setCustomId("wrap:cancel")
@@ -210,7 +266,7 @@ function buildPanel(state: InventorySelection): ContainerBuilder {
 	return new ContainerBuilder()
 		.addTextDisplayComponents(
 			new TextDisplayBuilder().setContent(
-				"# Wrap a gift\nChoose a horse or basic item, then press its Add button to enter a quantity.",
+				"# Wrap a gift\nChoose a horse, trained horse, or basic item, then press its Add button.",
 			),
 		)
 		.addTextDisplayComponents(
@@ -226,6 +282,18 @@ function buildPanel(state: InventorySelection): ContainerBuilder {
 			),
 		)
 		.addTextDisplayComponents(
+			new TextDisplayBuilder().setContent("## Trained horses"),
+		)
+		.addActionRowComponents(
+			buildSelectRow(
+				"wrap:trained",
+				"Choose a trained horse",
+				state.trainedHorsePages,
+				state.trainedHorsePage,
+				state.selectedTrainedHorse,
+			),
+		)
+		.addTextDisplayComponents(
 			new TextDisplayBuilder().setContent("## Basic items"),
 		)
 		.addActionRowComponents(
@@ -238,7 +306,8 @@ function buildPanel(state: InventorySelection): ContainerBuilder {
 			),
 		)
 		.addActionRowComponents(navigation)
-		.addActionRowComponents(addActions)
+		.addActionRowComponents(trainedNavigation)
+		.addActionRowComponents(giftActions)
 		.addTextDisplayComponents(
 			new TextDisplayBuilder().setContent(visibleSummary),
 		)
@@ -253,12 +322,13 @@ function statusPanel(content: string): ContainerBuilder {
 
 async function requestQuantity(
 	interaction: ButtonInteraction,
-	itemName: string,
+	displayName: string,
 	remaining: number,
 ): Promise<ModalSubmitInteraction | undefined> {
 	const modalId = `wrap:quantity:${interaction.id}`;
 	const quantityInput = new TextInputBuilder()
 		.setCustomId("quantity")
+		// eslint-disable-next-line @typescript-eslint/no-deprecated
 		.setLabel(`Quantity (you have ${remaining})`.slice(0, 45))
 		.setStyle(TextInputStyle.Short)
 		.setPlaceholder("Enter a whole number")
@@ -266,7 +336,8 @@ async function requestQuantity(
 		.setMaxLength(16);
 	const modal = new ModalBuilder()
 		.setCustomId(modalId)
-		.setTitle(`Add ${itemName}`.slice(0, 45))
+		.setTitle(`Add ${displayName}`.slice(0, 45))
+		// eslint-disable-next-line @typescript-eslint/no-deprecated
 		.addComponents(
 			new ActionRowBuilder<TextInputBuilder>().addComponents(
 				quantityInput,
@@ -284,7 +355,6 @@ async function requestQuantity(
 	} catch (error: unknown) {
 		if (
 			error instanceof DiscordjsError &&
-			error.code === "InteractionCollectorError" &&
 			error.message.endsWith("reason: time")
 		) {
 			return undefined;
@@ -298,12 +368,13 @@ async function createGift(
 	userId: string,
 	horses: Map<string, number>,
 	items: Map<string, number>,
+	trainedHorses: Map<string, number>,
+	horseCoins: number,
 ): Promise<void> {
 	const itemEmojiPrefixes = new Map(
 		await Promise.all(
 			items
 				.keys()
-				.toArray()
 				.map(
 					async (slug) =>
 						[slug, await getItemEmojiText(slug)] as const,
@@ -314,7 +385,7 @@ async function createGift(
 	try {
 		await session.withTransaction(async () => {
 			const horseInventory =
-				horses.size > 0
+				horses.size > 0 || horseCoins > 0
 					? await UserHorses.findOne({ userId }).session(
 							session,
 						)
@@ -322,6 +393,18 @@ async function createGift(
 			const itemInventory = await UserItems.findOne({
 				userId,
 			}).session(session);
+			const trainedHorseIds = trainedHorses
+				.keys()
+				.map((key) => decodeTrainedHorseGiftKey(key)?.id)
+				.filter((id): id is string => typeof id === "string")
+				.toArray();
+			const trainedHorseInventory =
+				trainedHorses.size > 0
+					? await TrainedHorses.find({
+							ownerId: userId,
+							_id: { $in: trainedHorseIds },
+						}).session(session)
+					: [];
 
 			for (const [slug, quantity] of horses) {
 				if (
@@ -331,6 +414,24 @@ async function createGift(
 						`You no longer have ${quantity} ${horseName(slug)}.`,
 					);
 				}
+			}
+
+			if (
+				horseCoins > 0 &&
+				(horseInventory?.horseCoins ?? 0) < horseCoins
+			) {
+				throw new Error(
+					`You no longer have enough horse coins to add ${horseCoins}.`,
+				);
+			}
+
+			if (
+				trainedHorses.size > 0 &&
+				trainedHorseInventory.length !== trainedHorses.size
+			) {
+				throw new Error(
+					"One or more trained horses are no longer available to wrap.",
+				);
 			}
 
 			for (const [slug, quantity] of items) {
@@ -365,9 +466,64 @@ async function createGift(
 				}
 			}
 
+			if (trainedHorseInventory.length > 0) {
+				const trainedResult = await TrainedHorses.deleteMany(
+					{
+						ownerId: userId,
+						_id: {
+							$in: trainedHorseInventory.map(
+								(horse) => horse._id,
+							),
+						},
+					},
+					{ session },
+				);
+				if (
+					trainedResult.deletedCount !==
+					trainedHorseInventory.length
+				) {
+					throw new Error(
+						"Your trained horse inventory changed before the gift could be wrapped.",
+					);
+				}
+			}
+
+			if (horseCoins > 0) {
+				const coinResult = await UserHorses.updateOne(
+					{
+						userId,
+						horseCoins: { $gte: horseCoins },
+					},
+					{ $inc: { horseCoins: -horseCoins } },
+					{ session },
+				);
+				if (coinResult.matchedCount !== 1) {
+					throw new Error(
+						"Your horse coin balance changed before the gift could be wrapped.",
+					);
+				}
+			}
+
 			const giftContents: Record<string, number> = {};
 			for (const [slug, quantity] of horses) {
 				giftContents[`horse_${slug}`] = quantity;
+			}
+
+			if (horseCoins > 0) {
+				giftContents.horse_coin = horseCoins;
+			}
+
+			for (const horse of trainedHorseInventory) {
+				giftContents[
+					encodeTrainedHorseGiftKey({
+						id: horse._id.toString(),
+						name: horse.name,
+						breed: horse.breed,
+						speed: horse.speed,
+						speedModifier: horse.speedModifier,
+						xp: horse.xp,
+					})
+				] = 1;
 			}
 
 			const increments: Record<string, number> = {};
@@ -511,6 +667,7 @@ const wrapCommand = {
 		const inventories = await Promise.all([
 			UserHorses.findOne({ userId }),
 			UserItems.findOne({ userId }),
+			TrainedHorses.find({ ownerId: userId }).lean(),
 		]).catch(async (error: unknown) => {
 			console.error("Failed to load wrap inventory:", error);
 			await interaction.editReply({
@@ -523,12 +680,15 @@ const wrapCommand = {
 			return undefined;
 		});
 		if (!inventories) return;
-		const [horseInventory, itemInventory] = inventories;
+		const [horseInventory, itemInventory, trainedInventory] =
+			inventories;
 
 		const horses = new Map(
 			[...(horseInventory?.horses ?? [])].filter(
-				([, count]) =>
-					Number.isSafeInteger(count) && count > 0,
+				([slug, count]) =>
+					isRegisteredHorseSlug(slug) &&
+					Number.isSafeInteger(count) &&
+					count > 0,
 			),
 		);
 		const basicItems = new Map(
@@ -537,11 +697,46 @@ const wrapCommand = {
 					Number.isSafeInteger(count) && count > 0,
 			),
 		);
-		if (horses.size === 0 && basicItems.size === 0) {
+		const wrappableTrainedHorses = trainedInventory.filter(
+			(horse) =>
+				typeof horse.name === "string" &&
+				horse.name.trim().length > 0 &&
+				horse.name.length <= 100 &&
+				typeof horse.breed === "string" &&
+				horse.breed.trim().length > 0 &&
+				isRegisteredHorseSlug(horse.breed) &&
+				typeof horse.speed === "number" &&
+				Number.isFinite(horse.speed) &&
+				horse.speed >= 0 &&
+				typeof horse.speedModifier === "number" &&
+				Number.isFinite(horse.speedModifier) &&
+				typeof horse.xp === "number" &&
+				Number.isSafeInteger(horse.xp) &&
+				horse.xp >= 0,
+		);
+		const trainedHorses = new Map(
+			wrappableTrainedHorses.map((horse) => [
+				encodeTrainedHorseGiftKey({
+					id: horse._id.toString(),
+					name: horse.name,
+					breed: horse.breed,
+					speed: horse.speed,
+					speedModifier: horse.speedModifier,
+					xp: horse.xp,
+				}),
+				1,
+			]),
+		);
+		if (
+			horses.size === 0 &&
+			trainedHorses.size === 0 &&
+			basicItems.size === 0 &&
+			(horseInventory?.horseCoins ?? 0) < 1
+		) {
 			await interaction.editReply({
 				components: [
 					statusPanel(
-						"You need at least one horse or basic item to wrap a gift.",
+						"You need at least one horse, trained horse, or basic item to wrap a gift.",
 					),
 				],
 			});
@@ -550,10 +745,36 @@ const wrapCommand = {
 
 		const options = await Promise.all([
 			makeInventoryOptions(horses, horseName),
-			makeInventoryOptions(
-				basicItems,
-				async (slug) =>
-					`${await getItemEmojiText(slug)}${itemName(slug)}`,
+			makeInventoryOptions(basicItems, async (slug) =>
+				itemName(slug),
+			),
+			Promise.resolve(
+				wrappableTrainedHorses
+					.map((horse) => {
+						const key = encodeTrainedHorseGiftKey({
+							id: horse._id.toString(),
+							name: horse.name,
+							breed: horse.breed,
+							speed: horse.speed,
+							speedModifier: horse.speedModifier,
+							xp: horse.xp,
+						});
+						return {
+							slug: key,
+							label: `${horse.name} (${horseName(horse.breed)})`.slice(
+								0,
+								100,
+							),
+							description:
+								`Speed ${horse.speed.toFixed(2)}`.slice(
+									0,
+									100,
+								),
+						};
+					})
+					.toSorted((left, right) =>
+						left.label.localeCompare(right.label),
+					),
 			),
 		]).catch(async (error: unknown) => {
 			console.error("Failed to prepare wrap options:", error);
@@ -567,19 +788,26 @@ const wrapCommand = {
 			return undefined;
 		});
 		if (!options) return;
-		const [horseOptions, itemOptions] = options;
+		const [horseOptions, itemOptions, trainedHorseOptions] =
+			options;
 
 		const state: InventorySelection = {
 			horseOptions,
 			itemOptions,
+			trainedHorseOptions,
 			horsePages: chunkOptions(horseOptions),
 			itemPages: chunkOptions(itemOptions),
+			trainedHorsePages: chunkOptions(trainedHorseOptions),
 			horsePage: 0,
 			itemPage: 0,
+			trainedHorsePage: 0,
 			selectedHorse: undefined,
 			selectedItem: undefined,
+			selectedTrainedHorse: undefined,
 			horses: new Map(),
 			items: new Map(),
+			trainedHorses: new Map(),
+			horseCoins: 0,
 		};
 
 		await interaction.editReply({
@@ -603,25 +831,40 @@ const wrapCommand = {
 
 				if (componentInteraction.isStringSelectMenu()) {
 					const value = componentInteraction.values[0];
-					if (
-						componentInteraction.customId ===
-						"wrap:horses"
-					) {
-						state.selectedHorse =
-							value === undefined
-								? undefined
-								: state.horsePages[state.horsePage]?.[
-										Number(value)
-									]?.slug;
-					} else if (
-						componentInteraction.customId === "wrap:items"
-					) {
-						state.selectedItem =
-							value === undefined
-								? undefined
-								: state.itemPages[state.itemPage]?.[
-										Number(value)
-									]?.slug;
+					switch (componentInteraction.customId) {
+						case "wrap:horses": {
+							state.selectedHorse =
+								value === undefined
+									? undefined
+									: state.horsePages[
+											state.horsePage
+										]?.[Number(value)]?.slug;
+							break;
+						}
+
+						case "wrap:items": {
+							state.selectedItem =
+								value === undefined
+									? undefined
+									: state.itemPages[
+											state.itemPage
+										]?.[Number(value)]?.slug;
+							break;
+						}
+
+						case "wrap:trained": {
+							state.selectedTrainedHorse =
+								value === undefined
+									? undefined
+									: state.trainedHorsePages[
+											state.trainedHorsePage
+										]?.[Number(value)]?.slug;
+							break;
+						}
+
+						default: {
+							break;
+						}
 					}
 
 					await componentInteraction.update({
@@ -677,6 +920,22 @@ const wrapCommand = {
 						break;
 					}
 
+					case "wrap:trained:previous": {
+						state.trainedHorsePage = Math.max(
+							0,
+							state.trainedHorsePage - 1,
+						);
+						break;
+					}
+
+					case "wrap:trained:next": {
+						state.trainedHorsePage = Math.min(
+							state.trainedHorsePages.length - 1,
+							state.trainedHorsePage + 1,
+						);
+						break;
+					}
+
 					case "wrap:add-horse": {
 						await addSelectedInventory(
 							componentInteraction,
@@ -685,6 +944,93 @@ const wrapCommand = {
 							"horse",
 							horses,
 						);
+						return;
+					}
+
+					case "wrap:add-coins": {
+						const remaining = Math.max(
+							0,
+							(horseInventory?.horseCoins ?? 0) -
+								state.horseCoins,
+						);
+						if (remaining < 1) {
+							await componentInteraction.reply({
+								content:
+									"You have no more horse coins available to add.",
+								flags: [MessageFlags.Ephemeral],
+							});
+							return;
+						}
+
+						const submission = await requestQuantity(
+							componentInteraction,
+							"horse coins",
+							remaining,
+						);
+						if (!submission) return;
+						const quantity = Number(
+							submission.fields
+								.getTextInputValue("quantity")
+								.trim(),
+						);
+						if (
+							!Number.isSafeInteger(quantity) ||
+							quantity < 1
+						) {
+							await submission.reply({
+								content:
+									"Enter a positive whole number.",
+								flags: [MessageFlags.Ephemeral],
+							});
+							return;
+						}
+
+						if (quantity > remaining) {
+							await submission.reply({
+								content: `You only have ${remaining} horse coins available to add.`,
+								flags: [MessageFlags.Ephemeral],
+							});
+							return;
+						}
+
+						state.horseCoins += quantity;
+						await submission.deferUpdate();
+						await interaction.editReply({
+							components: [buildPanel(state)],
+						});
+						return;
+					}
+
+					case "wrap:add-trained": {
+						if (!state.selectedTrainedHorse) {
+							await componentInteraction.reply({
+								content:
+									"Select a trained horse first.",
+								flags: [MessageFlags.Ephemeral],
+							});
+							return;
+						}
+
+						if (
+							state.trainedHorses.has(
+								state.selectedTrainedHorse,
+							)
+						) {
+							await componentInteraction.reply({
+								content:
+									"That trained horse is already in the gift.",
+								flags: [MessageFlags.Ephemeral],
+							});
+							return;
+						}
+
+						state.trainedHorses.set(
+							state.selectedTrainedHorse,
+							1,
+						);
+						await componentInteraction.update({
+							components: [buildPanel(state)],
+						});
 						return;
 					}
 
@@ -707,6 +1053,8 @@ const wrapCommand = {
 								userId,
 								state.horses,
 								state.items,
+								state.trainedHorses,
+								state.horseCoins,
 							);
 							await interaction.editReply({
 								components: [
