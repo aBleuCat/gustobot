@@ -1,6 +1,3 @@
-/* eslint-disable unicorn/no-abusive-eslint-disable */
-/* eslint-disable */
-// @ts-nocheck
 import {
 	SlashCommandSubcommandBuilder,
 	MessageFlags,
@@ -18,10 +15,33 @@ import {
 import { type IUserHorses, UserHorses } from "../../lib/models.js";
 import { recordUserStatsAndNotify } from "../../lib/helpers/user-stats.js";
 import type { Model } from "mongoose";
+import { isNullOrUndefined, notNullOrUndefined, notUndefined } from "../../lib/helpers/undefineds.js";
+
 type VirtualInventory = {
 	horses:Map<string, number>,
 	horseCoins:number
 }
+type BulkResult = {
+	wins: number,
+	losses: number,
+	completeLosses: number,
+	noChange: number,
+	netValueChange: number,
+	coinsSpent: number,
+	dollarsGambled: number,
+	dollarsWon: number,
+	dollarsLost: number,
+	highestWin: number,
+	highestLoss: number,
+	gained: Map<string, number>,
+	cycleOutput: Map<string, number>,
+}
+type CompressedHorse = {
+	slug: string,
+	value: number,
+	count:number
+}
+
 const HORSE_VALUES = castAsHorseData(rawHorseValues);
 const HOUSE_USER_ID = "1469509600561729710";
 const COMMON_HORSE = "common_horse";
@@ -133,7 +153,7 @@ function getClosestHorse(targetValue: number): string {
 		}
 	}
 
-	return candidates[Math.floor(Math.random() * candidates.length)];
+	return notUndefined(candidates[Math.floor(Math.random() * candidates.length)]);
 }
 
 function calculateCoinCostPerHorse(coinAmount: number): number {
@@ -145,6 +165,7 @@ function calculateCoinCostPerHorse(coinAmount: number): number {
 	);
 }
 
+//Literally legacy code the only ref is INSIDE COMMENTED CODE
 function requiredHorseCoins(coinAmount: number): number {
 	return (
 		Math.ceil(
@@ -153,7 +174,7 @@ function requiredHorseCoins(coinAmount: number): number {
 	);
 }
 
-function normalizeHorseMap(inventory) {
+function normalizeHorseMap(inventory: IUserHorses | null | undefined) {
 	if (!inventory) return inventory;
 	if (inventory.horses instanceof Map) return inventory;
 	const source =
@@ -166,19 +187,19 @@ function normalizeHorseMap(inventory) {
 	return inventory;
 }
 
-async function getOrCreateInventory(UserHorses: Model<IUserHorses>, userId: string) {
+async function getOrCreateInventory(UserHorses: Model<IUserHorses>, userId: string): Promise<IUserHorses> {
 	let inv = await UserHorses.findOne({ userId });
 	inv ||= new UserHorses({
 		userId,
 		horses: new Map(),
 		horseCoins: 0,
 	});
-	return normalizeHorseMap(inv);
+	return notNullOrUndefined(normalizeHorseMap(inv));
 }
 
 // Returns [{slug, value, count}] sorted by value — does NOT expand by count to avoid OOM
-function getSortedHorseList(inventory: IUserHorses, sortDir = "asc") {
-	const list = [];
+function getSortedHorseList(inventory: IUserHorses, sortDir = "asc"): CompressedHorse[] {
+	const list: CompressedHorse[] = [];
 	for (const [slug, count] of inventory.horses.entries()) {
 		if (count > 0 && HORSE_VALUES[slug]) {
 			list.push({
@@ -201,7 +222,7 @@ function getSortedHorseList(inventory: IUserHorses, sortDir = "asc") {
  */
 function simulateBulkPass(slugsToGamble: string[],
 						  virtualInv: VirtualInventory,
-						  costPerHorse: number) {
+						  costPerHorse: number): BulkResult {
 	let wins = 0;
 	let losses = 0;
 	let completeLosses = 0;
@@ -213,15 +234,15 @@ function simulateBulkPass(slugsToGamble: string[],
 	let dollarsLost = 0;
 	let highestWin = 0;
 	let highestLoss = 0;
-	const gained = new Map();
-	const cycleOutput = new Map();
+	const gained: Map<string, number> = new Map();
+	const cycleOutput: Map<string, number> = new Map();
 
 	for (const slug of slugsToGamble) {
 		if ((virtualInv.horses.get(slug) || 0) <= 0) continue;
 
 		virtualInv.horseCoins -= costPerHorse;
 		coinsSpent += costPerHorse;
-		const startValue = HORSE_VALUES[slug].value;
+		const startValue = notUndefined(HORSE_VALUES[slug]).value;
 		dollarsGambled += startValue;
 
 		if (
@@ -230,7 +251,7 @@ function simulateBulkPass(slugsToGamble: string[],
 		) {
 			virtualInv.horses.set(
 				slug,
-				virtualInv.horses.get(slug) - 1,
+				notUndefined(virtualInv.horses.get(slug)) - 1,
 			);
 			netValueChange -= startValue;
 			dollarsLost -= startValue;
@@ -248,7 +269,7 @@ function simulateBulkPass(slugsToGamble: string[],
 		if (change < effectivelossthresh) {
 			virtualInv.horses.set(
 				slug,
-				virtualInv.horses.get(slug) - 1,
+				notUndefined(virtualInv.horses.get(slug)) - 1,
 			);
 			netValueChange -= startValue;
 			dollarsLost -= startValue;
@@ -256,12 +277,12 @@ function simulateBulkPass(slugsToGamble: string[],
 			completeLosses++;
 		} else {
 			const closestSlug = getClosestHorse(targetValue);
-			const endValue = HORSE_VALUES[closestSlug].value;
+			const endValue = notUndefined(HORSE_VALUES[closestSlug]).value;
 			const actualDiff = endValue - startValue;
 
 			virtualInv.horses.set(
 				slug,
-				virtualInv.horses.get(slug) - 1,
+				notUndefined(virtualInv.horses.get(slug)) - 1,
 			);
 
 			if (closestSlug === slug) {
@@ -327,7 +348,7 @@ function simulateBulkPass(slugsToGamble: string[],
 function formatCycleLog(
 	cycleNumber: number,
 	horseLabel: string,
-	result,
+	result: BulkResult,
 	bankedThisCycle: string[],
 	coinsAfter: number,
 ): string {
@@ -447,8 +468,9 @@ const gambleCommand = {
 			const inventory = normalizeHorseMap(
 				await UserHorses.findOne({
 					userId: interaction.user.id,
-				}).lean(),
-			);
+				}).lean<IUserHorses>()
+			)
+
 
 			const choices = [
 				{
@@ -496,10 +518,10 @@ const gambleCommand = {
 	},
 
 	async execute(interaction: ChatInputCommandInteraction) {
-		const horseSlug = interaction.options
+		const horseSlug = notUndefined(interaction.options
 			.getString("horse")
-			.trim()
-			.toLowerCase();
+			?.trim()
+			.toLowerCase());
 		const count = interaction.options.getInteger("count") ?? 1;
 		const cycles =
 			interaction.options.getInteger("cycles") ?? null;
@@ -549,9 +571,10 @@ const gambleCommand = {
 			);
 			const match = Object.keys(HORSE_VALUES).find(
 				(k) =>
-					HORSE_VALUES[k].name.toLowerCase() ===
+					HORSE_VALUES[k]?.name.toLowerCase() ===
 						horseSlug || k.toLowerCase() === horseSlug,
 			);
+
 			const suggestion = match
 				? ` Did you mean **${horseName(match)}**?`
 				: "";
@@ -564,7 +587,7 @@ const gambleCommand = {
 			? null
 			: normalizeHorseMap(await UserHorses.findOne({
 				userId: interaction.user.id,
-			}));
+			}).lean<IUserHorses>());
 		devLog(
 			`/horsegamble: Loaded inventory for user ${interaction.user.id} | coins=${inventory?.horseCoins || 0}`,
 			"micro",
@@ -591,7 +614,6 @@ const gambleCommand = {
 				);
 				return interaction.editReply({
 					content: `You are in coin debt (**${inventory.horseCoins}**). You cannot gamble until you break even.`,
-					flags: [MessageFlags.Ephemeral],
 				});
 			}
 			/* Do we really need this
@@ -610,15 +632,14 @@ const gambleCommand = {
 		// Horse coin gamble
 		if (isHorseCoin) {
 			devLog(
-				`/horsegamble: Starting horse coin gamble for user ${interaction.user.id} | available=${isTest ? "test" : inventory.horseCoins}`,
+				`/horsegamble: Starting horse coin gamble for user ${interaction.user.id} | available=${isTest ? "test" : inventory?.horseCoins}`,
 			);
 			const available = isTest
 				? Infinity
-				: inventory.horseCoins || 0;
+				: inventory?.horseCoins || 0;
 			if (!isTest && available < COIN_GAMBLE_COST) {
 				return interaction.editReply({
 					content: `You need **${COIN_GAMBLE_COST} Horse Coin${coinPlural}** to gamble a Horse Coin!`,
-					flags: [MessageFlags.Ephemeral],
 				});
 			}
 
@@ -631,7 +652,6 @@ const gambleCommand = {
 			if (gamblesCount <= 0) {
 				return interaction.editReply({
 					content: `You need at least **${COIN_GAMBLE_COST} Horse Coin${coinPlural}** to gamble.`,
-					flags: [MessageFlags.Ephemeral],
 				});
 			}
 
@@ -643,6 +663,10 @@ const gambleCommand = {
 					"micro",
 				);
 				if (!isTest) {
+					//inventory should be set by now by previous function, this should be safe
+					if(isNullOrUndefined(inventory)) {
+						return interaction.editReply({content: "An unexpected error occurred {1}"});
+					}
 					inventory.horseCoins =
 						inventory.horseCoins - COIN_GAMBLE_COST + winAmount;
 					await inventory.save();
@@ -715,6 +739,10 @@ const gambleCommand = {
 				`/horsegamble: Bulk coin gamble for user ${interaction.user.id} | gamblesCount=${gamblesCount} wins=${wins} losses=${losses} breakEvens=${breakEvens} delta=${coinsDelta}`,
 			);
 			if (!isTest) {
+				//Not test, inventory set
+				if(isNullOrUndefined(inventory)) {
+					return interaction.editReply({content: "An unexpected error occurred {2}"});
+				}
 				inventory.horseCoins =
 					(inventory.horseCoins || 0) + coinsDelta;
 				await inventory.save();
@@ -762,16 +790,17 @@ const gambleCommand = {
 			if (isTest) {
 				return interaction.editReply({
 					content: `Test mode is not supported with top/bottom (no inventory to simulate against).`,
-					flags: [MessageFlags.Ephemeral],
 				});
 			}
-
+			//not test, so inventory is guaranteed to not be empty
+			if(isNullOrUndefined(inventory)) {
+				return interaction.editReply({content: "An unexpected error occurred {3}"});
+			}
 			const sortDir = isTop ? "desc" : "asc";
-			const sorted = getSortedHorseList(inventory, sortDir);
+			const sorted: CompressedHorse[] = getSortedHorseList(inventory, sortDir);
 			if (sorted.length === 0) {
 				return interaction.editReply({
 					content: `You don't have any horses to gamble!`,
-					flags: [MessageFlags.Ephemeral],
 				});
 			}
 
@@ -785,9 +814,10 @@ const gambleCommand = {
 				remaining -= take;
 			}
 		} else {
+
 			const available = isTest
 				? 999
-				: inventory.horses.get(horseSlug) || 0;
+				: inventory?.horses.get(horseSlug) || 0;
 			if (!isTest && available === 0) {
 				devLog(
 					`/horsegamble: User ${interaction.user.id} has no ${horseSlug} to gamble`,
@@ -795,7 +825,6 @@ const gambleCommand = {
 				);
 				return interaction.editReply({
 					content: `You don't have any **${horseName(horseSlug)}**!`,
-					flags: [MessageFlags.Ephemeral],
 				});
 			}
 
@@ -816,7 +845,6 @@ const gambleCommand = {
 		if (initialHorsesToGamble.length === 0) {
 			return interaction.editReply({
 				content: `Nothing to gamble!`,
-				flags: [MessageFlags.Ephemeral],
 			});
 		}
 
@@ -841,6 +869,10 @@ const gambleCommand = {
 					);
 				}
 			} else {
+				//Not test, we can do this safely
+				if(isNullOrUndefined(inventory)) {
+					return interaction.editReply({content: "An unexpected error occurred {4}"});
+				}
 				// Preserve non-cycled horses for final merge; use cycled subset in pool.
 				for (const [
 					slug,
@@ -867,7 +899,7 @@ const gambleCommand = {
 
 			const virtualInv: VirtualInventory = {
 				horses: cycleInventory,
-				horseCoins: isTest ? 9999 : inventory.horseCoins || 0,
+				horseCoins: isTest ? 9999 : inventory?.horseCoins || 0,
 			};
 
 			const bankedHorses = new Map(); // Slug -> total count banked across all cycles
@@ -939,7 +971,7 @@ const gambleCommand = {
 							// Move horse out of active pool into the separate bankedHorses map
 							virtualInv.horses.set(
 								slug,
-								virtualInv.horses.get(slug) - 1,
+								notUndefined(virtualInv.horses.get(slug)) - 1,
 							);
 							bankedHorses.set(
 								slug,
@@ -1093,10 +1125,14 @@ const gambleCommand = {
 					: 0;
 			const totalCoinsSpent = isTest
 				? 0
-				: (inventory.horseCoins || 0) - virtualInv.horseCoins;
+				: (inventory?.horseCoins || 0) - virtualInv.horseCoins;
 
 			// Db updates
 			if (!isTest) {
+				//inventory safe?
+				if(isNullOrUndefined(inventory)) {
+					return interaction.editReply({content: "An unexpected error occurred {5}"});
+				}
 				devLog(
 					`/horsegamble: Cycle mode finalized for user ${interaction.user.id} | totalNetChange=${totalNetChange} finalCoins=${virtualInv.horseCoins}`,
 					"micro",
@@ -1159,6 +1195,10 @@ const gambleCommand = {
 			// Streak tracking: cycle counts as one outcome based on total net change
 			let cycleStreakMessage = "";
 			if (!isTest) {
+				//Not test
+				if(isNullOrUndefined(inventory)) {
+					return interaction.editReply({content: "An unexpected error occurred {6}"});
+				}
 				const {
 					newStreak: cycleStreak,
 					awarded: cycleAwarded,
@@ -1290,7 +1330,7 @@ const gambleCommand = {
 				],
 			});
 			if (!isTest)
-				conditionHorse(inventory, { interaction }).catch(
+				conditionHorse(notNullOrUndefined(inventory), { interaction }).catch(
 					(error) =>
 						console.error("conditionHorse error:", error),
 				);
@@ -1299,15 +1339,19 @@ const gambleCommand = {
 
 		// Original single gamble logic (cycle=1, count=1)
 		if (initialHorsesToGamble.length === 1) {
-			const slug = initialHorsesToGamble[0];
+			const slug = notUndefined(initialHorsesToGamble[0]);
 			const costPerHorse = calculateCoinCostPerHorse(
-				isTest ? 100 : inventory.horseCoins || 0,
+				isTest ? 100 : inventory?.horseCoins || 0,
 			);
 			devLog(
 				`/horsegamble: Single gamble for user ${interaction.user.id} | horse=${slug} costPerHorse=${costPerHorse}`,
 			);
 
 			if (!isTest) {
+				//Not test
+				if(isNullOrUndefined(inventory)) {
+					return interaction.editReply({content: "An unexpected error occurred {7}"});
+				}
 				inventory.horseCoins -= costPerHorse;
 				if (
 					inventory.horseCoins < 0 &&
@@ -1318,7 +1362,7 @@ const gambleCommand = {
 					);
 					inventory.horses.set(
 						slug,
-						inventory.horses.get(slug) - 1,
+						notUndefined(inventory.horses.get(slug)) - 1,
 					);
 					const houseInv = await getOrCreateInventory(
 						UserHorses,
@@ -1335,15 +1379,15 @@ const gambleCommand = {
 							"gambling.totalGambles": 1,
 							"gambling.losses": 1,
 							"gambling.totalDollarsGambled":
-								HORSE_VALUES[slug].value,
+								notUndefined(HORSE_VALUES[slug]).value,
 							"gambling.totalDollarsLost":
-								-HORSE_VALUES[slug].value,
+								-notUndefined(HORSE_VALUES[slug]).value,
 							"gambling.totalCoinsGambled":
 								costPerHorse,
 						},
 						minima: {
 							"gambling.highestLoss":
-								-HORSE_VALUES[slug].value,
+								-notUndefined(HORSE_VALUES[slug]).value,
 						},
 					}, (payload) => interaction.followUp(payload));
 					return interaction.editReply(
@@ -1353,7 +1397,7 @@ const gambleCommand = {
 			}
 
 			const now = Date.now();
-			const lastGamble = isTest ? 0 : inventory.lastGamble || 0;
+			const lastGamble = isTest ? 0 : inventory?.lastGamble || 0;
 			let frenzyMessage = "";
 			let frenzyGambles = 0;
 
@@ -1362,7 +1406,10 @@ const gambleCommand = {
 				now - lastGamble < config.FRENZY_THRESHOLD_MS &&
 				Math.random() < config.FRENZY_CHANCE
 			) {
-				const victims = [];
+				if(isNullOrUndefined(inventory)) {
+					return interaction.editReply({content: "An unexpected error occurred {8}"});
+				}
+				const victims: {slug: string, value: number}[] = [];
 				for (const entry of getSortedHorseList(
 					inventory,
 					"asc",
@@ -1391,7 +1438,7 @@ const gambleCommand = {
 					for (const victim of victims) {
 						inventory.horses.set(
 							victim.slug,
-							inventory.horses.get(victim.slug) - 1,
+							notUndefined(inventory.horses.get(victim.slug)) - 1,
 						);
 						const fChange = rollHorseChange();
 						const fTarget = victim.value + fChange;
@@ -1425,7 +1472,7 @@ const gambleCommand = {
 				}
 			}
 
-			const startValue = HORSE_VALUES[slug].value;
+			const startValue = notUndefined(HORSE_VALUES[slug]).value;
 			const change = rollHorseChange();
 			const targetValue = startValue + change;
 			const effectivelossthresh =
@@ -1438,9 +1485,12 @@ const gambleCommand = {
 					"micro",
 				);
 				if (!isTest) {
+					if(isNullOrUndefined(inventory)) {
+						return interaction.editReply({content: "An unexpected error occurred {9}"});
+					}
 					inventory.horses.set(
 						slug,
-						inventory.horses.get(slug) - 1,
+						notUndefined(inventory.horses.get(slug)) - 1,
 					);
 					const houseInv = await getOrCreateInventory(
 						UserHorses,
@@ -1473,7 +1523,7 @@ const gambleCommand = {
 					await updateStreak(interaction.user.id, false, interaction);
 				}
 				if (!isTest)
-					conditionHorse(inventory, { interaction }).catch(
+					conditionHorse(notNullOrUndefined(inventory), { interaction }).catch(
 						(error) =>
 							console.error(
 								"conditionHorse error:",
@@ -1486,7 +1536,7 @@ const gambleCommand = {
 			}
 
 			const closestSlug = getClosestHorse(targetValue);
-			const endValue = HORSE_VALUES[closestSlug].value;
+			const endValue = notUndefined(HORSE_VALUES[closestSlug]).value;
 			const actualDiff = endValue - startValue;
 			devLog(
 				`/horsegamble: Single gamble win for user ${interaction.user.id} | from=${slug}(${startValue}) to=${closestSlug}(${endValue}) diff=${actualDiff}`,
@@ -1494,9 +1544,12 @@ const gambleCommand = {
 			);
 
 			if (!isTest) {
+				if(isNullOrUndefined(inventory)) {
+					return interaction.editReply({content: "An unexpected error occurred {10}"});
+				}
 				inventory.horses.set(
 					slug,
-					inventory.horses.get(slug) - 1,
+					notUndefined(inventory.horses.get(slug)) - 1,
 				);
 				inventory.horses.set(
 					closestSlug,
@@ -1589,6 +1642,9 @@ const gambleCommand = {
 			// Streak: a net value gain counts as a win
 			let singleStreakMessage = "";
 			if (!isTest) {
+				if(isNullOrUndefined(inventory)) {
+					return interaction.editReply({content: "An unexpected error occurred {11}"});
+				}
 				const isNetWin = actualDiff > 0;
 				const { newStreak, awarded } = await updateStreak(
 					interaction.user.id,
@@ -1611,7 +1667,7 @@ const gambleCommand = {
 			}
 
 			if (!isTest)
-				conditionHorse(inventory, { interaction }).catch(
+				conditionHorse(notNullOrUndefined(inventory), { interaction }).catch(
 					(error) =>
 						console.error("conditionHorse error:", error),
 				);
@@ -1638,37 +1694,43 @@ const gambleCommand = {
 		let highestLoss = 0;
 		const gained = new Map();
 		const costPerHorse = calculateCoinCostPerHorse(
-			isTest ? 100 : inventory.horseCoins || 0,
+			isTest ? 100 : inventory?.horseCoins || 0,
 		);
 
 		const now = Date.now();
 		const preGambleCounts = isTest
 			? null
-			: new Map(inventory.horses);
+			: new Map(inventory?.horses);
 		const houseInv = isTest
 			? null
 			: await getOrCreateInventory(UserHorses, HOUSE_USER_ID);
 
 		for (const slug of initialHorsesToGamble) {
-			if (!isTest && (inventory.horses.get(slug) || 0) <= 0)
+			if (!isTest && (inventory?.horses.get(slug) || 0) <= 0)
 				continue;
 
 			if (isTest) {
 				coinsSpent += costPerHorse;
 			} else {
+				if(isNullOrUndefined(inventory)) {
+					return interaction.editReply({content: "An unexpected error occurred {12}"});
+				}
 				inventory.horseCoins -= costPerHorse;
 				coinsSpent += costPerHorse;
 			}
-			const startValue = HORSE_VALUES[slug].value;
+			const startValue = notUndefined(HORSE_VALUES[slug]).value;
 			totalDollarsGambled += startValue;
 			if (!isTest) {
+				if(isNullOrUndefined(inventory) || isNullOrUndefined(houseInv)) {
+					return interaction.editReply({content: "An unexpected error occurred {13}"});
+				}
 				if (
 					inventory.horseCoins < 0 &&
 					Math.random() < config.CONFISCATE_CHANCE
 				) {
 					inventory.horses.set(
 						slug,
-						inventory.horses.get(slug) - 1,
+						notUndefined(inventory.horses.get(slug)) - 1,
 					);
 					houseInv.horses.set(
 						slug,
@@ -1690,9 +1752,12 @@ const gambleCommand = {
 
 			if (change < effectivelossthresh) {
 				if (!isTest) {
+					if(isNullOrUndefined(inventory) || isNullOrUndefined(houseInv)) {
+						return interaction.editReply({content: "An unexpected error occurred {14}"});
+					}
 					inventory.horses.set(
 						slug,
-						inventory.horses.get(slug) - 1,
+						notUndefined(inventory.horses.get(slug)) - 1,
 					);
 					houseInv.horses.set(
 						slug,
@@ -1706,18 +1771,24 @@ const gambleCommand = {
 				totalCompleteLosses++;
 			} else {
 				const closestSlug = getClosestHorse(targetValue);
-				const endValue = HORSE_VALUES[closestSlug].value;
+				const endValue = notUndefined(HORSE_VALUES[closestSlug]).value;
 				const actualDiff = endValue - startValue;
 
 				if (!isTest) {
+					if(isNullOrUndefined(inventory)) {
+						return interaction.editReply({content: "An unexpected error occurred {15}"});
+					}
 					inventory.horses.set(
 						slug,
-						inventory.horses.get(slug) - 1,
+						notUndefined(inventory.horses.get(slug)) - 1,
 					);
 				}
 
 				if (closestSlug === slug) {
 					if (!isTest) {
+						if(isNullOrUndefined(inventory)) {
+							return interaction.editReply({content: "An unexpected error occurred {16}"});
+						}
 						inventory.horses.set(
 							slug,
 							(inventory.horses.get(slug) || 0) + 1,
@@ -1727,6 +1798,9 @@ const gambleCommand = {
 					totalNoChange++;
 				} else {
 					if (!isTest) {
+						if(isNullOrUndefined(inventory) || isNullOrUndefined(houseInv)) {
+							return interaction.editReply({content: "An unexpected error occurred {17}"});
+						}
 						inventory.horses.set(
 							closestSlug,
 							(inventory.horses.get(closestSlug) || 0) +
@@ -1786,6 +1860,9 @@ const gambleCommand = {
 
 		let bulkStreakMessage = "";
 		if (!isTest) {
+			if(isNullOrUndefined(inventory) || isNullOrUndefined(houseInv)) {
+				return interaction.editReply({content: "An unexpected error occurred {18}"});
+			}
 			devLog(
 				`/horsegamble: Bulk gamble completed for user ${interaction.user.id} | wins=${totalWins} losses=${totalLosses} completeLosses=${totalCompleteLosses} netChange=${netValueChange}`,
 				"micro",
@@ -1848,7 +1925,7 @@ const gambleCommand = {
 				: 0;
 		const coinsRemaining = isTest
 			? "(test)"
-			: inventory.horseCoins || 0;
+			: inventory?.horseCoins || 0;
 
 		const gainedLines = "";
 
@@ -1874,7 +1951,7 @@ const gambleCommand = {
 				);
 			}
 		} else {
-			for (const [slug, cnt] of inventory.horses.entries()) {
+			for (const [slug, cnt] of notNullOrUndefined(inventory).horses.entries()) {
 				if (cnt > 0) finalHorseCounts.set(slug, cnt);
 			}
 		}
@@ -1921,7 +1998,7 @@ const gambleCommand = {
 
 		const remainingLine =
 			!isTopBottom && !isTest
-				? `, remaining: ${inventory.horses.get(initialHorsesToGamble[0]) || 0}`
+				? `, remaining: ${inventory?.horses.get(notUndefined(initialHorsesToGamble[0])) || 0}`
 				: "";
 
 		const horseLabel = isTop
@@ -1970,7 +2047,7 @@ const gambleCommand = {
 		}
 
 		if (!isTest)
-			conditionHorse(inventory, { interaction }).catch(
+			conditionHorse(notNullOrUndefined(inventory), { interaction }).catch(
 				(error) =>
 					console.error("conditionHorse error:", error),
 			);
